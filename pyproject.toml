@@ -1,0 +1,22 @@
+[project]
+name = "kanmon"
+version = "0.3.0"
+description = "Local-first timetable planning with reviewable YAML and SQLite rehearsals"
+authors = [{name = "tokimoa"}]
+license = {text = "Apache-2.0"}
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+kanmon = "kanmon.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.ruff]
+line-length = 98

@@ -1,0 +1,11 @@
+.venv/
+.kanmon-demo/
+*.sqlite*
+*.db*
+.env*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+.DS_Store

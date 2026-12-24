@@ -1,0 +1,1 @@
+"""Kanmon · Timetable desk."""

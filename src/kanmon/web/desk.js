@@ -1,0 +1,346 @@
+const $ = (s) => document.querySelector(s);
+const paths = {
+  calendar:
+    "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M3 10h18M8 3v4m8-4v4M8 14h2m4 0h2m-8 3h2",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2",
+  help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3l-1 1v1m0 3v.1",
+  spark: "M10 4Q11 13 19 14Q11 15 10 23Q9 15 1 14Q9 13 10 4ZM19 1v7m-3.5-3.5h7",
+  arrow: "M4 12h16m-7-7 7 7-7 7",
+  check: "M4 13l5 5L20 6",
+  close: "M6 6l12 12M6 18 18 6",
+  db: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
+  people:
+    "M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M1 20q0-6 7-6t7 6m1-15q6 3 0 7m1 3q5 0 5 5",
+  video: "M3 5h12v14H3zM15 10l6-3v10l-6-3",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3",
+  warn: "M12 3 1 21h22zM12 10v4m0 3v.3",
+  code: "M7 7l-5 5 5 5m10-10 5 5-5 5m-3-14-4 18",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+  up: "M6 14l6-6 6 6",
+};
+const icon = (k) =>
+  `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[k]}"/></svg>`;
+const esc = (x) =>
+  String(x)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+const time = (n) =>
+  String(Math.floor(n / 60)).padStart(2, "0") +
+  ":" +
+  String(n % 60).padStart(2, "0");
+const range = (k, s) =>
+  time(s.start) + " – " + time(s.start + data.talks[k].duration);
+const loc = (s) => data.rooms[s.room].name + " · " + time(s.start);
+const roles = { planner: "調整担当", lead: "運営責任者" };
+let data,
+  key = "orbit",
+  preview = true,
+  actor = "planner",
+  busy = false,
+  dirty = false,
+  finished = false;
+const modal = $("dialog");
+const active = () =>
+  data.plan?.state === "done" && finished ? null : data.plan;
+const request = (k) =>
+  data.talks[k].title + "を" + (k === "orbit" ? 30 : 15) + "分遅らせて";
+function calendar(plan) {
+  const before = plan?.base || data.board,
+    moves = plan?.changes || {};
+  const after = plan && preview,
+    board = after ? { ...before, ...moves } : before;
+  const issues = after ? plan.issues : [];
+  const lanes = {};
+  for (const [k, s] of Object.entries(board).sort(
+    (a, b) => a[1].start - b[1].start,
+  )) {
+    const taken = new Set(
+      issues
+        .filter((i) => i.code === "room" && i.keys.includes(k))
+        .flatMap((i) => i.keys.map((j) => lanes[j])),
+    );
+    let lane = 0;
+    while (taken.has(lane)) lane++;
+    lanes[k] = lane;
+  }
+  const card = (k, s, ghost = false) => {
+    const t = data.talks[k],
+      selected = plan ? k in moves : k === key;
+    const bad = issues.some((i) => i.keys.includes(k));
+    const conflicts = issues.filter(
+      (i) => i.code === "room" && i.keys.includes(k),
+    );
+    const lane = ghost ? 0 : lanes[k];
+    const count =
+      !ghost && conflicts.length
+        ? 1 + Math.max(...conflicts.flatMap((i) => i.keys.map((j) => lanes[j])))
+        : 1;
+    const top = Math.max(780, s.start),
+      bottom = Math.min(1080, s.start + t.duration);
+    if (top >= bottom) return "";
+    const style = `--lane:${lane};--count:${count};top:${(top - 780) / 3}%;height:calc(${(bottom - top) / 3}% - 5px)`;
+    if (ghost) return `<div class="ghost" style="${style}"></div>`;
+    return `<button data-slot="${k}" class="slot ${selected ? "selected" : ""} ${bad ? "bad" : ""} ${count > 1 ? "split" : ""}" style="${style}" aria-pressed="${selected}" title="${t.title} · ${range(k, s)} · ${t.speaker} · ${t.announced ? "告知済み" : "未告知"}"><span class="when">${count > 1 ? time(s.start) : range(k, s)} ${t.announced ? icon("lock") : ""}</span><strong>${t.title}</strong><small>${t.speaker}${t.stream ? icon("video") : ""}</small></button>`;
+  };
+  return (
+    `<div class="axis"><div>JST</div><section>${Array.from({ length: 6 }, (_, i) => `<time style="top:${i * 20}%">${13 + i}:00</time>`).join("")}</section></div>` +
+    Object.entries(data.rooms)
+      .map(
+        ([r, v]) =>
+          `<div class="col ${r}"><div class="room"><b><i></i>${v.name}</b><small>${icon("people")}${v.seats} ${v.stream ? icon("video") : ""}</small></div><section>${
+            after
+              ? Object.keys(moves)
+                  .filter((k) => before[k].room === r)
+                  .map((k) => card(k, before[k], true))
+                  .join("")
+              : ""
+          }${Object.entries(board)
+            .filter(([, s]) => s.room === r)
+            .map(([k, s]) => card(k, s))
+            .join("")}</section></div>`,
+      )
+      .join("")
+  );
+}
+function compose() {
+  const t = data.talks[key],
+    s = data.board[key],
+    a = data.availability[t.speaker] || [780, 1080];
+  return `<div class="focus ${s.room}"><small><i></i>${loc(s)} – ${time(s.start + t.duration)}</small><h3>${t.title}</h3><small>${t.speaker}　${t.announced ? icon("lock") + "告知済み" : "未告知"}</small></div>
+ <label for="query">変更リクエスト</label><div class="input"><textarea id="query" rows="2" maxlength="1024">${request(key)}</textarea><button class="primary" id="try">調整を試す ${icon("arrow")}</button></div>
+ <div class="chips">${["15分早めて", "30分遅らせて", s.room === "A" ? "Studio Bに移動して" : "Hall Aに移動して"].map((x) => `<button data-example="${x}">${x}</button>`).join("")}</div>
+ <div class="conditions"><h4>この枠の条件</h4><p>${icon("clock")}登壇可能時間<b>${a.map(time).join(" – ")}</b></p><p>${icon("people")}必要な席数<b>${t.audience} 席</b></p><p>${icon("video")}収録設備<b>${t.stream ? "必要" : "不要"}</b></p></div>`;
+}
+function diff(p) {
+  return p.scope
+    .map(
+      (k) =>
+        `<div class="diff"><strong>${data.talks[k].title}</strong><small>${loc(p.base[k])} ${icon("arrow")} <b>${loc((p.actual || p.effect)[k] || p.changes[k])}</b></small></div>`,
+    )
+    .join("");
+}
+function readback(p) {
+  if (!Object.keys(p.effect).length) return "";
+  return `<details id="rows"><summary>SQLite · slots　${p.scope.length} 行</summary><table><thead><tr><th>id</th><th>room</th><th>start</th><th>読取元</th></tr></thead><tbody>${p.scope
+    .map((k) =>
+      [
+        [p.base, "変更前"],
+        [p.effect, "試行"],
+        [data.board, "現在"],
+      ]
+        .map(
+          ([rows, source]) =>
+            `<tr><td>${k}</td><td>${rows[k].room}</td><td>${rows[k].start}</td><td>${source}</td></tr>`,
+        )
+        .join(""),
+    )
+    .join(
+      "",
+    )}</tbody></table><small>start は 0:00 からの分数（JST）</small></details>`;
+}
+function adjust(p) {
+  const done = p.state === "done",
+    blocked = p.state === "blocked";
+  return `<small class="req">#${p.sequence}　${esc(p.request)}</small>${diff(p)}
+ <div class="notice ${blocked ? "red" : ""}"><strong>${icon(blocked ? "warn" : done ? "check" : "db")}${blocked ? "調整が必要です" : done ? "反映済み · DB 照合一致" : "試行成功 · DB 変更なし"}</strong>${p.issues.map((i) => `<div>${i.message}</div>`).join("")}</div>
+ ${p.choices.length ? `<h4>空き枠から選ぶ</h4>` : ""}${p.choices.map((c, i) => `<button data-choice="${i}"><span>${c.label}</span>${loc(c)} ${icon("arrow")}</button>`).join("")}
+ <div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(p.yaml.trimEnd())}</textarea>
+ ${readback(p)}
+ ${
+   done
+     ? '<button class="primary" id="next">次の調整へ</button>'
+     : `<div id="status"></div>${blocked ? "" : p.review ? `<p>${icon("lock")}告知済みのため承認が必要です</p>${actor === "planner" ? '<button class="primary" id="switch">運営責任者に切り替える</button>' : '<button class="primary" id="apply">承認して反映</button>'}` : '<button class="primary" id="apply">時間割に反映</button>'}
+ <button class="plain" id="cancel">${actor === "lead" ? "調整担当に戻る" : "案を取り下げる"}</button>`
+ }`;
+}
+function render() {
+  const p = active();
+  if (p) key = p.scope[0];
+  dirty = false;
+  $("#app").innerHTML =
+    `<nav><div class="logo"><span></span><span></span></div><button id="home" title="時間割" aria-label="時間割">${icon("calendar")}</button><button id="history" title="操作履歴" aria-label="操作履歴">${icon("history")}</button><button id="help" aria-label="使い方" title="使い方">${icon("help")}</button></nav>
+ <header><b>Kanmon</b><span>/</span>Kite Summit 2027 <small><i></i>ローカル DB</small><em>${actor === "lead" ? "責" : "調"}</em>${roles[actor]}</header>
+ <main><div class="heading"><h1>タイムテーブル</h1>${p ? `<div class="toggle"><button id="before" aria-pressed="${!preview}">変更前</button><button id="after" aria-pressed="${preview}">${p.state === "done" ? "反映後" : "変更案"}</button></div>` : "<small>3 会場　/　10 セッション</small>"}</div>
+ <div class="meta">${icon("calendar")}2027年9月18日（土）<small>${icon("lock")}告知済み</small></div>
+ <div class="grid">${calendar(p)}</div></main>
+ <aside><h2>${icon("spark")}調整アシスタント</h2>${p ? adjust(p) : compose()}</aside>`;
+}
+function notify(message) {
+  const node = $("[role=alert]");
+  clearTimeout(notify.timer);
+  node.textContent = message;
+  node.hidden = !message;
+  notify.timer = setTimeout(() => (node.hidden = true), 6000);
+}
+async function send(action, extra = {}) {
+  busy = true;
+  try {
+    const res = await fetch(
+      "/desk",
+      action
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action,
+              actor,
+              token: data.token,
+              ...extra,
+            }),
+          }
+        : {},
+    );
+    const result = await res.json();
+    if (!res.ok) {
+      notify(result.error || "再読み込みしてください");
+      return;
+    }
+    data = result;
+    preview = true;
+    actor = "planner";
+    finished = false;
+    render();
+    if (action) $("aside").scrollIntoView({ block: "start" });
+  } catch {
+    notify("状態を確認できません。再読み込みして履歴を確認してください。");
+  } finally {
+    busy = false;
+  }
+}
+function dialog(title, html) {
+  modal.innerHTML = `<button id="close" aria-label="閉じる">${icon("close")}</button><h2>${title}</h2>${html}`;
+  modal.showModal();
+  modal.scrollTop = 0;
+}
+const labels = new Map(
+  Object.entries({
+    suggest: "依頼",
+    edit: "再検証",
+    dismiss: "取り下げ",
+    commit: "反映",
+    blocked: "要調整",
+    ready: "試行成功",
+    review: "承認待ち",
+    done: "反映済み",
+    denied: "拒否",
+    closed: "終了",
+    ...roles,
+  }),
+);
+function historyView() {
+  dialog(
+    "操作履歴",
+    data.log
+      .map(
+        (l) =>
+          `<details><summary>#${l.id}　${labels.get(l.actor) || "不明"} · ${labels.get(l.action) || "不明"}　${labels.get(l.outcome)}</summary><small>${l.stamp} UTC</small>${esc(l.note)}${l.plan ? diff(l.plan) + "<pre>" + esc(l.plan.yaml) + "</pre>" : ""}</details>`,
+      )
+      .join("") || "操作はまだありません。",
+  );
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "yaml") {
+    dirty = e.target.value !== data.plan.yaml.trimEnd();
+    $("#verify").disabled = !dirty;
+    $("#status").textContent = dirty ? "編集中 · 表示は前回の検証結果です" : "";
+    document
+      .querySelectorAll("#apply,#switch,[data-choice]")
+      .forEach((x) => (x.disabled = dirty));
+  }
+});
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("button");
+  if (!el || busy) return;
+  notify("");
+  const p = active(),
+    { slot, choice, example } = el.dataset;
+  if (slot) {
+    if (p) {
+      notify("現在の案を完了するか、取り下げてください。");
+      return;
+    }
+    key = slot;
+    render();
+    $("aside").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (example) {
+    $("#query").value = example;
+    $("#query").focus();
+    return;
+  }
+  if (choice !== undefined) {
+    const c = p.choices[choice];
+    return send("edit", {
+      text: p.yaml
+        .replace(/room: ./, "room: " + c.room)
+        .replace(/'[^']+'/, "'" + time(c.start) + "'"),
+    });
+  }
+  switch (el.id) {
+    case "home":
+      $("main").scrollIntoView();
+      break;
+    case "help":
+      dialog(
+        "調整の流れ",
+        "<h3>1　枠を選んで依頼</h3>「30分遅らせて」「15:00に変更して」「C室へ移して」。タイトルの指定は選択より優先されます。「C室の全枠を15分遅らせて」で一括調整もできます。<h3>2　空きを比較</h3>赤は競合、斜線は元の位置。候補を選ぶか、YAML の room と start を編集して再検証します。<h3>3　試行結果を確認</h3>告知済みの枠は責任者の承認が必要です。役割はデモ用の模擬切替です。変更はこの端末内に保存されます。",
+      );
+      break;
+    case "history":
+      historyView();
+      break;
+    case "close":
+      modal.close();
+      break;
+    case "before":
+    case "after":
+      preview = el.id === "after";
+      $(".grid").innerHTML = calendar(p);
+      $("#before").setAttribute("aria-pressed", !preview);
+      $("#after").setAttribute("aria-pressed", preview);
+      break;
+    case "try":
+      return send("suggest", { text: $("#query").value, key });
+    case "verify":
+      return send("edit", { text: $("#yaml").value });
+    case "switch":
+      actor = "lead";
+      preview = true;
+      render();
+      break;
+    case "next":
+      finished = true;
+      render();
+      break;
+    case "cancel":
+      if (actor === "lead") {
+        actor = "planner";
+        render();
+      } else
+        dialog(
+          "この案を取り下げますか？",
+          '時間割は変わりません。編集中の内容は失われます。<button id="dismiss" class="primary">取り下げる</button>',
+        );
+      break;
+    case "apply":
+      dialog(
+        "反映内容の確認",
+        diff(p) +
+          `<p>${roles[actor]}（デモ） · ローカル DB</p><button id="confirm" class="primary">${p.review ? "承認して確定" : "確定する"}</button>`,
+      );
+      break;
+    case "confirm":
+    case "dismiss":
+      modal.close();
+      return send(el.id === "confirm" ? "commit" : "dismiss");
+  }
+});
+window.addEventListener("beforeunload", (e) => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
+send();
