@@ -3,11 +3,8 @@
 import re
 import unicodedata
 from dataclasses import replace
+from kanmon.core import Invalid
 from .venue import Slot, ROOMS, TALKS, STEP
-
-
-class Invalid(ValueError):
-    """A request that cannot safely describe an edit."""
 
 
 def clock(t):

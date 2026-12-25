@@ -3,11 +3,11 @@ from http.client import HTTPConnection
 from threading import Thread
 import pytest
 
-from kanmon.__main__ import server
-from kanmon.desk import Desk, Invalid
-from kanmon.venue import INITIAL, Slot, ROOMS
-from kanmon.rules import gate, alternatives
-from kanmon.planning import parse, dump, interpret, validate_shape
+from kanmon.timetable.cli import server
+from kanmon.timetable.desk import Desk, Invalid
+from kanmon.timetable.venue import INITIAL, Slot, ROOMS
+from kanmon.timetable.rules import gate, alternatives
+from kanmon.timetable.planning import parse, dump, interpret, validate_shape
 
 
 @pytest.fixture

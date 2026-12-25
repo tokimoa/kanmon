@@ -1,1 +1,1 @@
-"""Kanmon · Timetable desk."""
+"""Kanmon: rehearse, review and apply scoped changes."""

@@ -2,8 +2,8 @@ import json
 from unittest.mock import Mock
 import pytest
 
-from kanmon.agent import OpenAI
-from kanmon.desk import Desk, Invalid
+from kanmon.timetable.agent import OpenAI
+from kanmon.timetable.desk import Desk, Invalid
 
 ANSWER = dict(room="B", start="14:45", priority="time")
 
@@ -155,7 +155,7 @@ def test_not_configured(tmp_path):
 )
 def test_adapter(monkeypatch, tmp_path, failure):
     transport = Mock()
-    monkeypatch.setattr("kanmon.agent.HTTPSConnection", transport)
+    monkeypatch.setattr("kanmon.timetable.agent.HTTPSConnection", transport)
     conn = transport.return_value
     response = conn.getresponse.return_value
     response.status = 500 if failure == "http" else 200

@@ -1,5 +1,16 @@
 # Kanmon
 
+依頼を操作文書に変換し、DB で試行してから人が確定する Python ライブラリです。アプリごとに業務ルールを定義し、版の管理、回答待ち、承認、結果照合、履歴を共通のエンジンに任せます。
+
+| 試したいこと | 入口 |
+| --- | --- |
+| ブラウザで複数枠を自動調整 | `kanmon demo --new` · [時間割と YAML](docs/design.md) |
+| 同じエンジンで在庫を移動 | `kanmon inventory propose '倉庫から店舗へ12個'` · [在庫と JSON](docs/inventory.md) |
+| 自分の業務を追加 | [4つのメソッドとテストの書き方](docs/adapters.md) · [チケットの最小例](examples/priority.py) |
+| エージェントから提案 | [時間割の MCP](docs/cooperation.md) · [在庫の MCP](docs/inventory.md) |
+
+## 時間割のデモ
+
 **「デザインシステムを30分遅らせて」**
 
 そのまま動かすと、次のセッションと15分重なる。会場を守るか、希望時刻を守るか。Kanmon は空き枠を探し、変更案を YAML にして、時間割に反映する前に SQLite で試します。
@@ -8,11 +19,11 @@
 
 ## 手元で動かす
 
-Python 3.11 以上。実行時の依存は標準ライブラリのみです。開発版の wheel を保存したディレクトリで実行します。
+Python 3.11 以上。通常の実行には標準ライブラリだけを使います。MCP は追加インストールが必要です。開発版の wheel を保存したディレクトリで実行します。
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./kanmon-0.4.0a2-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./kanmon-0.4.0a3-py3-none-any.whl
 .venv/bin/kanmon demo
 ```
 

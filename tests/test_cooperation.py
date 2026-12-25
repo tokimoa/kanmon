@@ -4,12 +4,12 @@ import sys
 from dataclasses import asdict
 import pytest
 
-from kanmon.desk import Desk, Invalid
-from kanmon.policy import Policy
-from kanmon.bridge import public
-from kanmon.venue import INITIAL
-from kanmon.rules import gate
-from kanmon.planning import parse
+from kanmon.timetable.desk import Desk, Invalid
+from kanmon.timetable.policy import Policy
+from kanmon.timetable.bridge import public
+from kanmon.timetable.venue import INITIAL
+from kanmon.timetable.rules import gate
+from kanmon.timetable.planning import parse
 
 
 def request(desk, action, **extra):

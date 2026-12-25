@@ -1,7 +1,7 @@
 [project]
 name = "kanmon"
-version = "0.4.0a2"
-description = "Local-first timetable planning with reviewable YAML and SQLite rehearsals"
+version = "0.4.0a3"
+description = "Local-first proposal review and transactional rehearsals for human-agent workflows"
 authors = [{name = "tokimoa"}]
 license = {text = "Apache-2.0"}
 readme = "README.md"

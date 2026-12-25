@@ -23,7 +23,9 @@ jobs:
           uv build --wheel --out-dir "$RUNNER_TEMP/wheel"
           uv venv --python .venv/bin/python "$RUNNER_TEMP/isolated"
           uv pip install --python "$RUNNER_TEMP/isolated/bin/python" "$RUNNER_TEMP"/wheel/*.whl
+          "$RUNNER_TEMP/isolated/bin/python" -I examples/priority.py
           cd "$RUNNER_TEMP"
+          isolated/bin/kanmon inventory propose '倉庫から店舗へ12個' | grep '"state": "review"'
           npm install --prefix browser --ignore-scripts --no-save --no-audit --no-fund playwright@1.62.1
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           browser/node_modules/.bin/playwright install chromium --only-shell
