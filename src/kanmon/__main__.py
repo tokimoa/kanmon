@@ -1,5 +1,7 @@
 """Loopback-only demo server. No network services or model credentials."""
 
+import os
+from .agent import OpenAI
 import argparse
 import json
 import secrets
@@ -85,7 +87,14 @@ def main():
     parser.add_argument("mode", choices=["demo"], nargs="?", default="demo")
     parser.add_argument("--new", action="store_true")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--openai-model", metavar="MODEL", help="Enable optional OpenAI planning")
     args = parser.parse_args()
+    model = None
+    if args.openai_model:
+        secret = os.getenv("OPENAI_API_KEY")
+        if not secret:
+            parser.error("OPENAI_API_KEY is required")
+        model = OpenAI(args.openai_model, secret)
     root = Path.cwd() / ".kanmon-demo" / "kite"
     root.mkdir(parents=True, exist_ok=True)
     current = root / "current"
@@ -94,7 +103,7 @@ def main():
     )
     if len(key) != 12 or any(c not in "0123456789abcdef" for c in key):
         parser.error("Use --new")
-    desk = Desk(root / key / "desk.sqlite")
+    desk = Desk(root / key / "desk.sqlite", model)
     with server(desk, args.port) as app:
         temp = root / (secrets.token_hex(8) + ".tmp")
         temp.write_text(key)

@@ -32,6 +32,33 @@ async function test() {
     await page.goto(base);
     await wait("#try");
     for (const w of [360, 390, 768, 960, 1440, 1280]) await shot("home" + w, w);
+    await click("#auto");
+    await shot("agent");
+    await click("#assist");
+    await wait("#switch");
+    await click(".trace summary");
+    await shot("repair");
+    assert.match(await page.locator("#yaml").inputValue(), /room: A/);
+    const download = page.waitForEvent("download");
+    await click("#save");
+    assert.equal((await download).suggestedFilename(), "moves.yaml");
+    await page
+      .locator("#yaml")
+      .fill(
+        (await page.locator("#yaml").inputValue()).replace("14:45", "14:30"),
+      );
+    assert(await page.locator("#assist").isDisabled());
+    await click("#verify");
+    await wait(".follow:not([open])");
+    await click(".follow summary");
+    await page.locator("#follow").fill("15分遅らせて");
+    await click("#assist");
+    await wait(".trace");
+    assert.match(await page.locator("#yaml").inputValue(), /14:45/);
+    await click("#cancel");
+    await click("#dismiss");
+    await wait("#manual");
+    await click("#manual");
     await click("#try");
     await wait('[data-choice="1"]');
     await shot("conflict");
@@ -73,7 +100,7 @@ async function test() {
       /14:45/,
     );
     await click("#history");
-    await wait("dialog details:first-of-type");
+    await wait("dialog > details:first-of-type");
     await click("#close");
     await click("#next");
     await click('[data-slot="wave"]');

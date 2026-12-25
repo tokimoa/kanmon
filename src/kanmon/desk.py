@@ -3,6 +3,8 @@
 import json
 import secrets
 import sqlite3
+from threading import Lock
+from .agent import plan_move
 from dataclasses import asdict
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -97,7 +99,9 @@ def record(db, action, actor, outcome, plan, note=""):
 
 
 class Desk:
-    def __init__(self, path):
+    def __init__(self, path, model=None):
+        self.model = model
+        self.planning = Lock()
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction() as db:
@@ -144,9 +148,65 @@ class Desk:
             talks=rows(TALKS),
             log=entries,
             availability=AVAILABILITY,
+            online=self.model is not None,
         )
 
+    def prepare(self, payload):
+        if (
+            payload.keys() != {"action", "actor", "key", "token", "text", "online"}
+            or payload["actor"] != "planner"
+        ):
+            raise Invalid("調整担当だけが提案を依頼できます。")
+        text, key = payload["text"], payload["key"]
+        if (
+            not isinstance(text, str)
+            or not 0 < len(text.strip()) <= 1024
+            or not isinstance(key, str)
+            or key not in TALKS
+        ):
+            raise Invalid("対象と依頼文を確認してください。")
+        if type(payload["online"]) is not bool or payload["online"] and not self.model:
+            raise Invalid("モデル接続が無効です。")
+        with self.transaction() as db:
+            token, raw = db.execute("SELECT token,proposal FROM desk").fetchone()
+            board = snapshot(db)
+        if token != payload["token"]:
+            raise Invalid("再読み込みしてください。")
+        previous = json.loads(raw)
+        current = board
+        if previous and previous["state"] != "done":
+            if previous["scope"] != [key] or previous["base"] != rows(board):
+                raise Invalid("この案の対象は変更できません。")
+            current = board | parse(previous["yaml"], [key])
+        changes, trace = plan_move(
+            board, key, current, text, self.model if payload["online"] else None
+        )
+        return board, changes, trace
+
     def handle(self, payload=None):
+        if not payload or payload.get("action") != "assist":
+            return self.apply(payload)
+        if not self.planning.acquire(blocking=False):
+            raise Invalid("すでに提案を作成中です。")
+        try:
+            try:
+                prepared = self.prepare(payload)
+            except Invalid as exc:
+                with self.transaction() as db:
+                    record(
+                        db,
+                        "assist",
+                        "planner" if payload.get("actor") == "planner" else "unknown",
+                        "denied",
+                        None,
+                        str(exc),
+                    )
+                raise
+            return self.apply(payload, prepared)
+        finally:
+            self.planning.release()
+
+    def apply(self, payload, prepared=None):
         error = None
         with self.transaction() as db:
             if payload is None:
@@ -159,14 +219,14 @@ class Desk:
             try:
                 if not isinstance(actor, str) or actor not in ("planner", "lead"):
                     raise Invalid("操作権限がありません。")
-                if action not in ("suggest", "edit", "commit", "dismiss"):
+                if not prepared and action not in ("suggest", "edit", "commit", "dismiss"):
                     raise Invalid("不明な操作です。")
                 allowed = {"token", "actor", "action"}
                 if action == "suggest":
                     allowed.add("key")
                 if action in ("suggest", "edit"):
                     allowed.add("text")
-                if payload.keys() - allowed:
+                if not prepared and payload.keys() - allowed:
                     raise Invalid("余分な項目があります。")
                 if token != payload.get("token"):
                     raise Invalid("別の操作で更新されました。再読み込みしてください。")
@@ -176,7 +236,7 @@ class Desk:
                 active = plan and plan["state"] != "done"
                 if action == "suggest" and active:
                     raise Invalid("現在の案を取り下げてください。")
-                if action != "suggest" and not active:
+                if action not in ("assist", "suggest") and not active:
                     raise Invalid("有効な調整案がありません。")
                 if action in ("commit", "edit") and plan["base"] != rows(board):
                     raise Invalid("時間割が変わりました。再調整してください。")
@@ -188,7 +248,11 @@ class Desk:
                     text = payload.get("text")
                     if not isinstance(text, str) or not 0 < len(text) <= 1024:
                         raise Invalid("入力は1〜1024文字です。")
-                    if action == "suggest":
+                    if prepared:
+                        expected, changes, trace = prepared
+                        if board != expected:
+                            raise Invalid("提案中に時間割が更新されました。")
+                    elif action == "suggest":
                         key = payload.get("key")
                         if not isinstance(key, str):
                             raise Invalid("対象を選んでください。")
@@ -197,7 +261,12 @@ class Desk:
                         changes = parse(text, plan["scope"])
                         text = plan["request"]
                     seq = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM journal").fetchone()[0]
+                    prior = plan["sequence"] if active else None
                     plan = propose(db, board, changes, text, seq)
+                    if prior:
+                        plan["parent"] = prior
+                    if prepared:
+                        plan["trace"] = trace
                 db.execute(
                     "UPDATE desk SET token=?,proposal=?", (secrets.token_hex(16), encode(plan))
                 )

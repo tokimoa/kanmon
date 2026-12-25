@@ -16,6 +16,7 @@ npm install --prefix .venv/browser --no-save --ignore-scripts playwright@1.62.1
 NODE_PATH="$PWD/.venv/browser/node_modules" node tests/browser.cjs PORT
 ```
 
+- [自動調整](docs/agent.md) の検証では外部モデルを呼ばず、tests/test_agent.py の模擬応答を使います。
 - [設計](docs/design.md) を読み、入力、判定、保存を分けます。再検証と確定の両方で gate を通し、試行と反映には dryrun_plan と run_plan を使います。
 - 役割の自己承認やエージェントによる確定は許可しません。古い案は再利用せず、成否が不明なら履歴を確認します。
 - 操作を足すときは tests/test_desk.py で競合、拒否、試行後の不変性、同時操作を確認します。画面は src/kanmon/web と tests/browser.cjs を一緒に変更します。

@@ -730,3 +730,62 @@ td {
   text-align: left;
   border-bottom: 1px solid var(--line);
 }
+.modes {
+  display: flex;
+}
+.modes button {
+  flex: 1;
+  font-size: 13px;
+}
+.modes [aria-pressed="true"] {
+  background: #deefe9;
+  color: #075d54;
+}
+.trace,
+.follow {
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  padding: 11px;
+  margin: 12px 0;
+}
+.trace summary,
+.follow summary {
+  color: var(--teal);
+  font-weight: 600;
+}
+.trace svg {
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.follow .chips {
+  margin-bottom: 0;
+}
+.follow .input {
+  padding: 8px;
+}
+.external {
+  font-size: 12px;
+  font-weight: 500;
+  align-items: start;
+}
+.file button {
+  font-size: 12px;
+}
+#verify {
+  margin-left: 0;
+}
+aside .req {
+  overflow-wrap: anywhere;
+}
+details {
+  overflow-wrap: anywhere;
+}
+@media (min-width: 941px) {
+  aside {
+    max-height: max(680px, calc(100dvh - 65px));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}

@@ -103,13 +103,43 @@ function calendar(plan) {
       .join("")
   );
 }
+let automatic = false;
+function assistantInput(follow = false) {
+  const id = follow ? "follow" : "query";
+  const samples = follow
+    ? ["15分早めて", "Studio Bへ移して、同じ会場で前後30分まで可"]
+    : ["30分遅らせて、時刻優先で別室も可", "A室で14:00以降の最初の空き"];
+  return `<label for="${id}">${follow ? "この YAML から再調整" : "この枠だけを自動調整"}</label>
+ <div class="input"><textarea id="${id}" rows="2" maxlength="1024" placeholder="例　15分早めて">${follow ? "" : samples[0]}</textarea>
+ <button class="primary" id="assist">${icon("spark")}${follow ? "案を更新" : "候補を探して試行"}</button></div>
+ <div class="chips">${samples.map((x, i) => `<button data-prompt="${x}">${follow ? ["15分早める", "B室を優先"][i] : ["時刻を優先", "最初の空き"][i]}</button>`).join("")}</div>
+ ${data.online ? '<label class="external"><input type="checkbox" id="online">OpenAI に今回の依頼・タイトル・元と現在の配置・会場名を送る</label>' : ""}`;
+}
+function trace(p) {
+  const t = p.trace;
+  if (!t) return "";
+  const rule = {
+    time: "同時刻の別室",
+    room: "同室で前後30分",
+    earliest: "最初の空き",
+    ask: "指定どおり",
+  }[t.priority];
+  return `<details class="trace"><summary>${icon("spark")}${t.source} · ${rule}${t.repaired ? "へ再調整" : ""}</summary>
+ <pre>${esc(t.requested)}</pre>${t.issues.map((i) => esc(i.message)).join(" ")}${t.repaired ? " 条件内で空きを探し直しました。" : ""}</details>`;
+}
 function compose() {
   const t = data.talks[key],
     s = data.board[key],
     a = data.availability[t.speaker] || [780, 1080];
   return `<div class="focus ${s.room}"><small><i></i>${loc(s)} – ${time(s.start + t.duration)}</small><h3>${t.title}</h3><small>${t.speaker}　${t.announced ? icon("lock") + "告知済み" : "未告知"}</small></div>
- <label for="query">変更リクエスト</label><div class="input"><textarea id="query" rows="2" maxlength="1024">${request(key)}</textarea><button class="primary" id="try">調整を試す ${icon("arrow")}</button></div>
+ <div class="toggle modes"><button id="manual" aria-pressed="${!automatic}">直接指定</button><button id="auto" aria-pressed="${automatic}">${icon("spark")}自動調整</button></div>
+ ${
+   automatic
+     ? assistantInput()
+     : `<label for="query">変更リクエスト</label><div class="input"><textarea id="query" rows="2" maxlength="1024">${request(key)}</textarea><button class="primary" id="try">調整を試す ${icon("arrow")}</button></div>
  <div class="chips">${["15分早めて", "30分遅らせて", s.room === "A" ? "Studio Bに移動して" : "Hall Aに移動して"].map((x) => `<button data-example="${x}">${x}</button>`).join("")}</div>
+ `
+ }
  <div class="conditions"><h4>この枠の条件</h4><p>${icon("clock")}登壇可能時間<b>${a.map(time).join(" – ")}</b></p><p>${icon("people")}必要な席数<b>${t.audience} 席</b></p><p>${icon("video")}収録設備<b>${t.stream ? "必要" : "不要"}</b></p></div>`;
 }
 function diff(p) {
@@ -142,15 +172,16 @@ function readback(p) {
 function adjust(p) {
   const done = p.state === "done",
     blocked = p.state === "blocked";
-  return `<small class="req">#${p.sequence}　${esc(p.request)}</small>${diff(p)}
+  return `<small class="req">#${p.sequence}　${esc(p.request)}</small>${trace(p)}${diff(p)}
  <div class="notice ${blocked ? "red" : ""}"><strong>${icon(blocked ? "warn" : done ? "check" : "db")}${blocked ? "調整が必要です" : done ? "反映済み · DB 照合一致" : "試行成功 · DB 変更なし"}</strong>${p.issues.map((i) => `<div>${i.message}</div>`).join("")}</div>
  ${p.choices.length ? `<h4>空き枠から選ぶ</h4>` : ""}${p.choices.map((c, i) => `<button data-choice="${i}"><span>${c.label}</span>${loc(c)} ${icon("arrow")}</button>`).join("")}
- <div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(p.yaml.trimEnd())}</textarea>
+ <div class="file"><label for="yaml">${icon("code")} moves.yaml</label><button id="save" aria-label="検証済み YAML を保存">保存</button>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(p.yaml.trimEnd())}</textarea>
  ${readback(p)}
  ${
    done
      ? '<button class="primary" id="next">次の調整へ</button>'
      : `<div id="status"></div>${blocked ? "" : p.review ? `<p>${icon("lock")}告知済みのため承認が必要です</p>${actor === "planner" ? '<button class="primary" id="switch">運営責任者に切り替える</button>' : '<button class="primary" id="apply">承認して反映</button>'}` : '<button class="primary" id="apply">時間割に反映</button>'}
+ ${actor === "planner" && p.scope.length === 1 ? `<details class="follow" ${p.trace ? "open" : ""}><summary>自然言語で続きを依頼</summary>${assistantInput(true)}</details>` : ""}
  <button class="plain" id="cancel">${actor === "lead" ? "調整担当に戻る" : "案を取り下げる"}</button>`
  }`;
 }
@@ -175,6 +206,14 @@ function notify(message) {
 }
 async function send(action, extra = {}) {
   busy = true;
+  const submit = $("#assist");
+  const caption = submit?.innerHTML;
+  if (action === "assist") {
+    if ($("#online")) $("#online").checked = false;
+    submit.disabled = true;
+    submit.textContent = "移動先を検証中…";
+    $("aside").inert = true;
+  }
   try {
     const res = await fetch(
       "/desk",
@@ -201,10 +240,17 @@ async function send(action, extra = {}) {
     actor = "planner";
     finished = false;
     render();
-    if (action) $("aside").scrollIntoView({ block: "start" });
+    $("aside").scrollTop = 0;
+    if (action && matchMedia("(max-width:940px)").matches)
+      $("aside").scrollIntoView({ block: "start" });
   } catch {
     notify("状態を確認できません。再読み込みして履歴を確認してください。");
   } finally {
+    if (action === "assist") {
+      submit.disabled = dirty;
+      submit.innerHTML = caption;
+      $("aside").inert = false;
+    }
     busy = false;
   }
 }
@@ -215,6 +261,7 @@ function dialog(title, html) {
 }
 const labels = new Map(
   Object.entries({
+    assist: "自動調整",
     suggest: "依頼",
     edit: "再検証",
     dismiss: "取り下げ",
@@ -234,7 +281,7 @@ function historyView() {
     data.log
       .map(
         (l) =>
-          `<details><summary>#${l.id}　${labels.get(l.actor) || "不明"} · ${labels.get(l.action) || "不明"}　${labels.get(l.outcome)}</summary><small>${l.stamp} UTC</small>${esc(l.note)}${l.plan ? diff(l.plan) + "<pre>" + esc(l.plan.yaml) + "</pre>" : ""}</details>`,
+          `<details><summary>#${l.id}　${labels.get(l.actor) || "不明"} · ${labels.get(l.action) || "不明"}　${labels.get(l.outcome)}</summary><small>${l.stamp} UTC</small>${esc(l.note)}${l.plan ? esc(l.plan.request) + trace(l.plan) + diff(l.plan) + "<pre>" + esc(l.plan.yaml) + "</pre>" : ""}</details>`,
       )
       .join("") || "操作はまだありません。",
   );
@@ -245,7 +292,7 @@ document.addEventListener("input", (e) => {
     $("#verify").disabled = !dirty;
     $("#status").textContent = dirty ? "編集中 · 表示は前回の検証結果です" : "";
     document
-      .querySelectorAll("#apply,#switch,[data-choice]")
+      .querySelectorAll("#apply,#switch,#assist,#save,[data-choice]")
       .forEach((x) => (x.disabled = dirty));
   }
 });
@@ -263,6 +310,12 @@ document.addEventListener("click", (e) => {
     key = slot;
     render();
     $("aside").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (el.dataset.prompt) {
+    const box = $("#follow") || $("#query");
+    box.value = el.dataset.prompt;
+    box.focus();
     return;
   }
   if (example) {
@@ -301,6 +354,24 @@ document.addEventListener("click", (e) => {
       $("#before").setAttribute("aria-pressed", !preview);
       $("#after").setAttribute("aria-pressed", preview);
       break;
+    case "manual":
+    case "auto":
+      automatic = el.id === "auto";
+      render();
+      break;
+    case "save": {
+      const link = document.createElement("a");
+      link.href = "data:text/plain;charset=utf-8," + encodeURIComponent(p.yaml);
+      link.download = "moves.yaml";
+      link.click();
+      break;
+    }
+    case "assist":
+      return send("assist", {
+        text: ($("#follow") || $("#query")).value,
+        key,
+        online: !!$("#online")?.checked,
+      });
     case "try":
       return send("suggest", { text: $("#query").value, key });
     case "verify":
@@ -311,6 +382,7 @@ document.addEventListener("click", (e) => {
       render();
       break;
     case "next":
+      automatic = false;
       finished = true;
       render();
       break;
