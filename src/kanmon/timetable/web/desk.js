@@ -126,6 +126,7 @@ function progress(p) {
   return `<div class="progress">${icon("spark")} ${b.checked} 通りを探索 · ${b.valid} 件が適合</div>`;
 }
 function question(p) {
+  if (p.contract) return requestDecision(p);
   return `${version(p)}${progress(p)}${diff(p)}
  <div class="notice red">${p.issues.map((i) => esc(i.message)).join(" ")}</div>
  <h4>どちらを優先しますか？</h4>
@@ -153,11 +154,22 @@ const drafts = new Map();
 const draftKey = () => [key, automatic, active()?.sequence || 0].join("/");
 function remember() {
   const input = $("#follow") || $("#query");
-  if (input) drafts.set(draftKey(), input.value);
+  if (input)
+    drafts.set(draftKey(), {
+      value: input.value,
+      limit: $("#limit")?.value,
+      rooms: $("#rooms")?.checked,
+      flex: $("#flex")?.checked,
+    });
 }
 function origin(p) {
   const id = p.source || p.owner;
   return id === "agent" ? "MCP" : id === "planner" ? "調整担当" : id;
+}
+function shortName(value) {
+  return (value || "提案")
+    .replace(/^MLX · /, "")
+    .replace(/-4bit@[0-9a-f]+$/, "");
 }
 function version(p) {
   const source = origin(p);
@@ -169,7 +181,7 @@ function version(p) {
         : p.event === "edit"
           ? "手動で編集"
           : source;
-  return `<div class="lineage"><b>版 ${p.sequence}</b> ${esc(step || "提案")}${step !== source ? " · " + esc(source) : ""}${p.parent ? `<span>版 ${p.parent} から更新</span>` : ""}</div>
+  return `<div class="lineage"><b>版 ${p.sequence}</b> ${esc(shortName(step))}${step !== source && !p.parent ? " · " + esc(shortName(source)) : ""}${p.parent ? `<span>版 ${p.parent} から更新</span>` : ""}</div>
  <small class="req">依頼　${esc(p.request)}</small>`;
 }
 function difference(p) {
@@ -215,7 +227,7 @@ function patch(before, after) {
 }
 function revision(p) {
   const previous = p.previous || p.trace?.requested;
-  const lines = patch(previous, p.yaml);
+  const lines = patch(previous, moveText(p));
   return lines
     ? `<details class="revision"><summary>${p.parent ? "版 " + p.parent : "最初の提案"} との差分</summary>${lines}</details>`
     : "";
@@ -228,23 +240,81 @@ function review(p) {
   return (
     version(p) +
     request +
+    permissionCard(p) +
+    decisionNote(p) +
     diff(p) +
     difference(p) +
     `<small>提案元　${esc(origin(p))}　${esc((p.reasons || []).join("・") || "追加承認なし")}</small>` +
-    (p.original && p.original !== p.yaml
+    (p.original && p.original.trim() !== moveText(p)
       ? `<details><summary>提案元の YAML</summary><pre>${esc(p.original)}</pre></details>`
       : "") +
     revision(p) +
     `<details><summary>確定対象の YAML</summary><pre>${esc(p.yaml)}</pre></details>`
   );
 }
-function connection() {
-  if (!data.online) return "";
-  return `<div class="limits"><label><input type="checkbox" id="online">今回だけ OpenAI に送信</label>
- <div hidden id="permissions"><small>依頼、対象名、元と現在の配置、会場名を送ります。</small>
- <label>現在案からの移動幅<select id="limit">${[0, 15, 30, 45, 60].map((v) => `<option value="${v}" ${v === 30 ? "selected" : ""}>${v}分以内</option>`).join("")}</select></label>
- <label><input type="checkbox" id="rooms">別室への移動を許可</label>
- <label><input type="checkbox" id="flex">時間を調整して空きを再探索</label></div></div>`;
+function connection(follow) {
+  return `<div class="permissions">
+ <div class="allow-title">${icon("lock")}今回の委任範囲<select id="limit" aria-label="現在案からの移動幅">${[0, 15, 30, 45, 60].map((v) => `<option value="${v}" ${v === 30 ? "selected" : ""}>${v ? "±" + v + "分" : "時刻固定"}</option>`).join("")}</select></div>
+ <div class="permissions-row"><label><input type="checkbox" id="rooms" ${follow ? "" : "checked"}>別室への移動</label>
+ <label><input type="checkbox" id="flex" ${follow ? "" : "checked"}>時刻の再探索</label></div>
+ ${data.online ? `<label class="model"><input type="checkbox" id="online">今回だけ ${esc(shortName(data.provider))} を使用</label><small hidden id="permissions">${data.provider.startsWith("OpenAI") ? "依頼、対象名、元と現在の配置、会場名を外部に送ります。" : "この端末で推論します。"}</small>` : ""}
+ </div>`;
+}
+function permissionCard(p) {
+  if (!p.contract) return "";
+  const { constraints: c, delegation: d, intent: i } = p.contract;
+  const base =
+    i.reference === "original"
+      ? "元の時間割基準"
+      : i.reference === "unverified"
+        ? "要確認"
+        : p.parent
+          ? "依頼時の案"
+          : "現在の配置";
+  const room = c.keep_room
+    ? i.requested_room + "室固定"
+    : d.allow_room
+      ? "別室可"
+      : "同室のみ";
+  const timing = c.exact_start
+    ? "希望時刻固定"
+    : d.flex
+      ? "再探索可"
+      : "再探索なし";
+  return `<div class="scope-card"><div class="scope-line">${icon("lock")}<strong>${room}</strong><span>±${d.limit}分</span><span>${timing}</span></div><small>${base} · ${i.shift ? (i.shift > 0 ? "+" : "") + i.shift + "分 → " : ""}希望 ${data.rooms[i.requested_room].name} · ${i.requested_start}</small></div>`;
+}
+function decisionNote(p) {
+  if (!p.question_text || !p.selection) return "";
+  const picked = p.candidates[p.selection];
+  if (!picked) return "";
+  return `<div class="answered"><strong>${icon("check")} 回答済み · ${loc(picked)}</strong><div>${esc(p.question_text)}</div></div>`;
+}
+function requestDecision(p) {
+  return (
+    version(p) +
+    permissionCard(p) +
+    `<div class="decision">${icon("help")}<strong>判断待ち</strong><p>${esc(p.question_text)}</p></div>
+ ${Object.entries(p.candidates)
+   .map(
+     ([id, s]) =>
+       `<button class="answer" data-answer="${esc(id)}"><strong>${loc(s)}${icon("arrow")}</strong><span>${id === "accept" ? "この変更だけで再検証" : s.room === p.base[p.scope[0]].room ? "会場を維持" : "別室で試行"}</span></button>`,
+   )
+   .join("")}
+ <small>回答後に再検証します。まだ確定しません。</small>
+ <details class="revision"><summary>判断前の YAML</summary><pre>${esc(p.yaml)}</pre></details>
+ <button class="plain" id="cancel">案を取り下げる</button>`
+  );
+}
+function moveText(p) {
+  return p.yaml.split("\nintent:")[0].trimEnd();
+}
+function fixedText(p) {
+  return p.contract ? p.yaml.slice(moveText(p).length) : "";
+}
+function locked(p) {
+  return p.contract
+    ? `<details class="locked"><summary>${icon("lock")}依頼と委任条件 · 読み取り専用</summary><pre>${esc(fixedText(p).trim())}</pre></details>`
+    : "";
 }
 function replaceYAML(text) {
   const input = $("#yaml");
@@ -263,13 +333,21 @@ async function readFile(input) {
     if (editor !== $("#yaml") || busy) return;
     if (text.length > 1024)
       return notify("1024文字以下の YAML を選んでください。");
-    replaceYAML(text);
+    const extra = fixedText(data.plan).trimEnd();
+    if (extra && !text.trimEnd().endsWith(extra))
+      return notify(
+        "委任条件が一致しません。この版で保存した YAML を選んでください。",
+      );
+    replaceYAML(extra ? text.trimEnd().slice(0, -extra.length) : text);
   } catch {
     notify("ファイルを読み込めませんでした。");
   }
 }
 document.addEventListener("change", (e) => {
-  if (e.target.id === "online") $("#permissions").hidden = !e.target.checked;
+  if (e.target.id === "online") {
+    $("#permissions").hidden = !e.target.checked;
+    if (e.target.checked) $("#rooms").checked = $("#flex").checked = false;
+  }
   if (e.target.id === "import") readFile(e.target);
 });
 
@@ -277,11 +355,15 @@ function assistantInput(follow = false) {
   const id = follow ? "follow" : "query";
   const samples = follow
     ? ["15分早めて", "Studio Bへ移して、同じ会場で前後30分まで可"]
-    : ["30分遅らせて、時刻優先で別室も可", "A室で14:00以降の最初の空き"];
+    : [
+        "30分遅らせて、時刻優先で別室も可",
+        "A室で14:00以降の最初の空き",
+        "30分遅らせて。希望時刻が埋まっていたら相談してください。",
+      ];
   return `<label for="${id}">${follow ? "この YAML から再調整" : "この枠だけを自動調整"}</label>
  <div class="input"><textarea id="${id}" rows="2" maxlength="1024" placeholder="例　15分早めて">${follow ? "" : samples[0]}</textarea>
- ${connection()}<button class="primary" id="assist">${icon("spark")}${follow ? "案を更新" : "候補を探して試行"}</button></div>
- <div class="chips">${samples.map((x, i) => `<button data-prompt="${x}">${follow ? ["15分早める", "B室を優先"][i] : ["時刻を優先", "最初の空き"][i]}</button>`).join("")}</div>
+ ${connection(follow)}<button class="primary" id="assist">${icon("spark")}${follow ? "案を更新" : "候補を探して試行"}</button></div>
+ <div class="chips">${samples.map((x, i) => `<button data-prompt="${x}">${follow ? ["15分早める", "B室を優先"][i] : ["時刻を優先", "最初の空き", "迷ったら聞く"][i]}</button>`).join("")}</div>
 `;
 }
 function trace(p) {
@@ -293,8 +375,8 @@ function trace(p) {
     earliest: "最初の空き",
     ask: "指定どおり",
   }[t.priority];
-  return `<details class="trace"><summary>${icon("spark")}${t.source} · ${rule}${t.repaired ? "へ再調整" : ""}</summary>
- ${t.limits ? `<small>版 ${p.sequence} · 移動 ${t.limits.limit}分以内 · ${t.limits.allow_room ? "別室可" : "同室のみ"} · ${t.limits.flex ? "時刻再探索可" : "時刻固定"}</small>` : ""}<pre>${esc(t.requested)}</pre>${t.issues.map((i) => esc(i.message)).join(" ")}${t.repaired ? " 条件内で空きを探し直しました。" : ""}</details>`;
+  return `<details class="trace"><summary>${icon("spark")}${esc(shortName(t.source))} · ${p.event === "answer" ? "回答を反映" : p.event === "edit" ? "編集前の提案" : rule + (t.repaired ? "へ再調整" : "")}</summary>
+ ${t.limits ? `<small>${esc(t.source)}</small>` : ""}<div class="route"><b>希望を検証</b><span>${t.issues.length ? "競合を検出" : "適合"}</span><b>${p.event === "answer" ? "回答から再開" : p.event === "edit" ? "手動で修正" : t.repaired ? "代替を採用" : p.state === "blocked" ? "停止" : "照合"}</b></div><small>${t.checked || 1}案を照合 · 初期案</small><pre>${esc(t.requested)}</pre>${t.issues.map((i) => esc(i.message)).join(" ")}${t.repaired ? " 条件内で空きを探し直しました。" : ""}</details>`;
 }
 function compose() {
   const t = data.talks[key],
@@ -344,16 +426,16 @@ function adjust(p) {
   if (p.state === "question") return question(p);
   const done = p.state === "done",
     blocked = p.state === "blocked";
-  return `${version(p)}${trace(p)}${progress(p)}${diff(p)}${difference(p)}
+  return `${version(p)}${permissionCard(p)}${decisionNote(p)}${trace(p)}${progress(p)}${diff(p)}${difference(p)}
  <div class="notice ${blocked ? "red" : ""}"><strong>${icon(blocked ? "warn" : done ? "check" : "db")}${blocked ? "調整が必要です" : done ? "反映済み · DB 照合一致" : "試行成功 · DB 変更なし"}</strong>${p.issues.map((i) => `<div>${i.message}</div>`).join("")}</div>
  ${p.choices.length ? `<h4>空き枠から選ぶ</h4>` : ""}${p.choices.map((c, i) => `<button data-choice="${i}"><span>${c.label}</span>${loc(c)} ${icon("arrow")}</button>`).join("")}
- ${revision(p)}<div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${!done && actor === "planner" ? '<input hidden type="file" id="import" accept=".yaml,.yml,text/plain"><button id="load">読込</button>' : ""}<button id="save" aria-label="表示中の YAML を保存">保存</button>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(p.yaml.trimEnd())}</textarea>
+ ${revision(p)}<div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${!done && actor === "planner" ? '<input hidden type="file" id="import" accept=".yaml,.yml,text/plain"><button id="load">読込</button>' : ""}<button id="save" aria-label="表示中の YAML を保存">保存</button>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(moveText(p))}</textarea>${locked(p)}
  ${readback(p)}
  ${
    done
      ? '<button class="primary" id="next">次の調整へ</button>'
      : `<div id="status" aria-live="polite"></div>${blocked ? "" : p.review ? `<p>${icon("lock")}${(p.reasons || ["告知済み"]).map(esc).join("・")}のため承認が必要です</p>${actor === "planner" ? '<button class="primary" id="switch">運営責任者に切り替える</button>' : '<button class="primary" id="apply">承認して反映</button>'}` : '<button class="primary" id="apply">時間割に反映</button>'}
- ${actor === "planner" && p.scope.length === 1 ? `<details class="follow" ${p.trace ? "open" : ""}><summary>自然言語で続きを依頼</summary>${assistantInput(true)}</details>` : ""}
+ ${actor === "planner" && p.scope.length === 1 ? `<details class="follow" ${p.trace && p.event === "assist" ? "open" : ""}><summary>自然言語で続きを依頼</summary>${assistantInput(true)}</details>` : ""}
  <button class="plain" id="cancel">${actor === "lead" ? "調整担当に戻る" : "案を取り下げる"}</button>`
  }`;
 }
@@ -370,7 +452,15 @@ function render() {
  <button id="jump" class="primary">${icon("spark")}${p ? "案を確認する" : "選択した枠を調整する"}</button><div class="grid">${calendar(p)}</div></main>
  <aside tabindex="-1" aria-label="調整パネル"><h2>${icon("spark")}調整アシスタント<button id="rules" title="業務ルール">ルール</button></h2>${p ? adjust(p) + '<button class="plain" id="another">別の例を試す</button>' : compose()}</aside>`;
   const input = $("#follow") || $("#query");
-  if (input && drafts.has(draftKey())) input.value = drafts.get(draftKey());
+  if (input && drafts.has(draftKey())) {
+    const saved = drafts.get(draftKey());
+    input.value = saved.value;
+    if ($("#limit") && saved.limit) {
+      $("#limit").value = saved.limit;
+      $("#rooms").checked = saved.rooms;
+      $("#flex").checked = saved.flex;
+    }
+  }
   if (group && !p)
     $("input[name=scope]").dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -516,12 +606,12 @@ document.addEventListener("input", (e) => {
     });
   }
   if (e.target.id === "yaml") {
-    dirty = e.target.value !== data.plan.yaml.trimEnd();
+    dirty = e.target.value !== moveText(data.plan);
     $("#verify").disabled = !dirty;
     e.target.removeAttribute("aria-invalid");
     notify("");
     $("#status").innerHTML = dirty
-      ? `<div class="working">編集中 · 時間割は検証前の版<button id="revert">元に戻す</button></div>${patch(data.plan.yaml, e.target.value)}`
+      ? `<div class="working">編集中 · 時間割は検証前の版<button id="revert">元に戻す</button></div>${patch(moveText(data.plan), e.target.value)}`
       : "";
     document
       .querySelectorAll("#apply,#switch,#assist,#save,[data-choice]")
@@ -587,7 +677,7 @@ document.addEventListener("click", (e) => {
     case "help":
       dialog(
         "調整の流れ",
-        "<h3>1　枠を選んで依頼</h3>「30分遅らせて」「15:00に変更して」「C室へ移して」。タイトルの指定は選択より優先されます。「C室の全枠を15分遅らせて」で一括調整もできます。<h3>2　複数枠を調整</h3>「複数枠」で2〜4枠を選びます。優先条件で結果が変わるときは、質問に答えると試行を再開します。<h3>3　空きを比較</h3>赤は競合、斜線は元の位置。候補を選ぶか、YAML の room と start を編集して再検証します。<h3>4　試行結果を確認</h3>告知済みの枠は責任者の承認が必要です。役割はデモ用の模擬切替です。変更はこの端末内に保存されます。",
+        "<h3>1　枠を選んで依頼</h3>「30分遅らせて」「15:00に変更して」「C室へ移して」。自動調整では選択した枠と依頼が一致する必要があります。直接指定では「C室の全枠を15分遅らせて」で一括調整もできます。<h3>2　複数枠を調整</h3>「複数枠」で2〜4枠を選びます。優先条件で結果が変わるときは、質問に答えると試行を再開します。<h3>3　空きを比較</h3>赤は競合、斜線は元の位置。候補を選ぶか、YAML の room と start を編集して再検証します。<h3>4　試行結果を確認</h3>告知済みの枠は責任者の承認が必要です。役割はデモ用の模擬切替です。変更はこの端末内に保存されます。",
       );
       break;
     case "another":
@@ -625,7 +715,7 @@ document.addEventListener("click", (e) => {
     case "load":
       return $("#import").click();
     case "revert":
-      return replaceYAML(data.plan.yaml);
+      return replaceYAML(moveText(data.plan));
     case "jump":
       $("aside").focus();
       $("aside").scrollIntoView({ block: "start" });
@@ -642,20 +732,16 @@ document.addEventListener("click", (e) => {
         text: ($("#follow") || $("#query")).value,
         key,
         online: !!$("#online")?.checked,
-        ...($("#online")?.checked
-          ? {
-              limits: {
-                allow_room: $("#rooms").checked,
-                limit: Number($("#limit").value),
-                flex: $("#flex").checked,
-              },
-            }
-          : {}),
+        limits: {
+          allow_room: $("#rooms").checked,
+          limit: Number($("#limit").value),
+          flex: $("#flex").checked,
+        },
       });
     case "try":
       return send("suggest", { text: $("#query").value, key });
     case "verify":
-      return send("edit", { text: $("#yaml").value });
+      return send("edit", { text: $("#yaml").value.trimEnd() + fixedText(p) });
     case "switch":
       remember();
       actor = "lead";

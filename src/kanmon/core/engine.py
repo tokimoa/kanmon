@@ -112,18 +112,28 @@ def dryrun_plan(domain: Domain, path: Path, base: State, changes: State) -> Stat
         return verified_write(domain, copy, base, changes)
 
 
+def validate_context(domain: Domain, details: State, decision: Decision) -> None:
+    """Optional adapter invariant, checked before both rehearsal and execution."""
+    validate = getattr(domain, "validate_context", None)
+    if validate is not None:
+        validate(deepcopy(details), deepcopy(decision.changes))
+
+
 def propose(
     domain: Domain, path: Path, base: State, draft: Draft, sequence: int, actor: str
 ) -> Plan:
     state: Status
     decision = check(domain, base, draft.scope, draft.document)
+    validate_context(domain, draft.details, decision)
     if not isinstance(draft.options, dict) or not all(
         isinstance(k, str) and k for k in draft.options
     ):
         raise Invalid("回答候補を確認してください。")
     if draft.options:
         for option in draft.options.values():
-            if check(domain, base, draft.scope, option).issues:
+            candidate = check(domain, base, draft.scope, option)
+            validate_context(domain, draft.details, candidate)
+            if candidate.issues:
                 raise Invalid("回答候補に問題があります。")
         state = "question"
     elif decision.issues:
@@ -156,6 +166,7 @@ def run_plan(domain: Domain, db: DB, base: State, plan: Plan, actor: str, subjec
     if plan["state"] not in ("ready", "review"):
         raise Invalid("この案は反映できません。")
     result = check(domain, base, plan["scope"], plan["document"])
+    validate_context(domain, plan["details"], result)
     if (
         result.issues
         or encode(plan["changes"]) != encode(plan["effect"])
@@ -364,7 +375,9 @@ class Engine:
                 raise Invalid("有効な案がありません。")
             if callable(document):
                 return document(base, previous)
-            return Draft(previous["scope"], document, previous["request"])
+            return Draft(
+                previous["scope"], document, previous["request"], details=previous["details"]
+            )
 
         return self._operate("edit", "planner", token, build, event=event)
 
@@ -446,7 +459,7 @@ class Engine:
             result["original"] = plan.get("original", plan["document"])
             result["origin"] = plan.get("origin", plan["owner"])
             result["authors"] = sorted(set(plan.get("authors", []) + [subject]))
-            if "selection" in plan:
+            if "selection" in plan and event != "assist":
                 result["selection"] = plan["selection"]
         if choice:
             result["selection"] = choice

@@ -1,7 +1,7 @@
 """Local timetable UI and opt-in stdio server."""
 
 import os
-from .agent import OpenAI
+from .agent import OpenAI, MLX
 from kanmon.core import operation
 from .policy import Policy
 import argparse
@@ -112,7 +112,9 @@ def main():
     parser.add_argument("mode", choices=["demo", "mcp"], nargs="?", default="demo")
     parser.add_argument("--new", action="store_true")
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--openai-model", metavar="MODEL", help="Enable optional OpenAI planning")
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument("--mlx-path", type=Path, help="Local MLX model directory")
+    models.add_argument("--openai-model", metavar="MODEL", help="Enable optional OpenAI planning")
     parser.add_argument("--policy", type=Path, help="JSON rules for a new desk")
     parser.add_argument("--desk", help="existing 12-character desk ID")
     parser.add_argument(
@@ -120,7 +122,12 @@ def main():
     )
     args = parser.parse_args()
     if args.mode == "mcp" and (
-        not args.desk or args.new or args.policy or args.openai_model or args.port
+        not args.desk
+        or args.new
+        or args.policy
+        or args.openai_model
+        or args.mlx_path
+        or args.port
     ):
         parser.error("mcp requires --desk ID and optionally --root DIR")
     if args.desk and args.new or args.policy and not args.new:
@@ -131,7 +138,14 @@ def main():
             policy = Policy.parse(args.policy.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
-    model = None
+    model: MLX | OpenAI | None = None
+    if args.mlx_path:
+        try:
+            model = MLX(args.mlx_path)
+        except ImportError:
+            parser.error("Install mlx-lm in a separate Apple Silicon environment")
+        except Exception:
+            parser.error("MLX モデルの読み込みに失敗しました。")
     if args.openai_model:
         secret = os.getenv("OPENAI_API_KEY")
         if not secret:

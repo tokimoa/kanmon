@@ -113,7 +113,7 @@ def test_revision_scope_and_privacy(tmp_path):
             token=before["token"],
             actor="planner",
             action="edit",
-            text=before["plan"]["yaml"].replace("14:45", "14:30"),
+            text=before["plan"]["yaml"].replace("14:45", "14:30", 1),
         )
     )
     result = assist(
@@ -124,7 +124,7 @@ def test_revision_scope_and_privacy(tmp_path):
     )
     context = model.call_args.args[0]
     assert set(context) == {"request", "current_yaml", "original", "title", "rooms"}
-    assert context["current_yaml"] == edited["plan"]["yaml"]
+    assert context["current_yaml"] == edited["plan"]["yaml"].split("intent:")[0]
     assert result["plan"]["parent"] == edited["plan"]["sequence"]
     assert result["plan"]["state"] == "review"
     assert result["board"] == before["board"]
@@ -178,7 +178,7 @@ def test_adapter(monkeypatch, tmp_path, failure):
     response.read.return_value = b"x" * 131073 if failure == "large" else json.dumps(raw).encode()
     desk = Desk(tmp_path / "test", OpenAI("test", "private"))
     if failure == "none":
-        assert assist(desk, online=True)["plan"]["trace"]["source"] == "OpenAI"
+        assert assist(desk, online=True)["plan"]["trace"]["source"] == "OpenAI · test"
     else:
         with pytest.raises(Invalid):
             assist(desk, online=True)

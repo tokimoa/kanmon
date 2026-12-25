@@ -29,3 +29,5 @@ NODE_PATH="$PWD/.venv/browser/node_modules" node tests/browser.cjs PORT
 - tests/test_release.py は試行と確定の分離、役割変更、外部キー、操作ID、モデルの許可範囲を検査します。
 - `uvx mypy@2.5.0 --python-executable .venv/bin/python --strict src/kanmon/core examples`
 - `uvx mypy@2.5.0 --python-executable .venv/bin/python --check-untyped-defs src/kanmon`
+
+- 委任条件は tests/test_delegation.py で確認します。標準のテストと CI では実モデルを起動しません。[実モデル評価](evals/README.md) は利用者が指定した場合に別の専用環境で実行します。

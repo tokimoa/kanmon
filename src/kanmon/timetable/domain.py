@@ -92,6 +92,17 @@ class Timetable:
             alternatives(board, changes, self.policy) if issues else [],
         )
 
+    def validate_context(self, details, changes):
+        from .intent import check_position
+
+        contract = details.get("contract")
+        if contract is None:
+            return
+        key = contract["intent"]["target"]
+        if set(changes) != {key}:
+            raise Invalid("委任された対象が異なります。")
+        check_position(contract, Slot(**changes[key]))
+
     def write(self, db, changes):
         db.executemany(
             "UPDATE slots SET room=?,start=? WHERE id=?",

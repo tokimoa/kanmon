@@ -75,14 +75,63 @@ async function test() {
     await click('[data-slot="orbit"]');
     await click("#auto");
     await shot("agent");
+    await page.uncheck("#rooms");
+    await click("#manual");
+    await click("#auto");
+    assert.equal(await page.isChecked("#rooms"), false);
+    await page.check("#rooms");
+    await click('[data-prompt*="相談"]');
+    await click("#assist");
+    await wait(".decision");
+    await shot("decision");
+    await page.reload();
+    await wait(".decision");
+    await shot("decision360", 360);
+    await click('[data-answer="1"]');
+    await wait(".answered");
+    await shot("picked");
+    await click("#switch");
+    await click("#apply");
+    await shot("decision-review");
+    await click("#close");
+    await click("#cancel");
+    await click("#cancel");
+    await click("#dismiss");
+    await wait("#assist");
+    await page.locator("#query").fill("30分遅らせて、時刻優先で別室も可");
     await click("#assist");
     await wait("#switch");
     await click(".trace summary");
     await shot("repair");
+    await click(".locked summary");
+    assert.match(
+      await page.locator(".locked pre").innerText(),
+      /intent:[\s\S]*delegation:/,
+    );
+    await shot("contract");
+    await click(".locked summary");
     assert.match(await page.locator("#yaml").inputValue(), /room: A/);
     const download = page.waitForEvent("download");
     await click("#save");
-    assert.equal((await download).suggestedFilename(), "moves.yaml");
+    const file = await download;
+    assert.equal(file.suggestedFilename(), "moves.yaml");
+    const raw = require("node:fs").readFileSync(await file.path(), "utf8");
+    assert.match(
+      raw,
+      /moves:[\s\S]*intent:[\s\S]*constraints:[\s\S]*delegation:/,
+    );
+    const importDoc = (doc) =>
+      page.locator("#import").setInputFiles({
+        name: "moves.yaml",
+        mimeType: "text/yaml",
+        buffer: Buffer.from(doc),
+      });
+    await importDoc(raw.replace("limit: 30", "limit: 60"));
+    await wait("[role=alert]");
+    assert.match(await page.locator("[role=alert]").innerText(), /委任条件/);
+    await importDoc(raw.replace("14:45", "14:30"));
+    await wait("#revert");
+    await click("#revert");
     await page
       .locator("#yaml")
       .fill(
@@ -110,7 +159,7 @@ async function test() {
     await click(".follow summary");
     await page.locator("#follow").fill("15分遅らせて");
     await click("#assist");
-    await wait(".trace");
+    await wait("aside:not([inert]) .follow[open]");
     assert.match(await page.locator("#yaml").inputValue(), /14:45/);
     await click("#cancel");
     await click("#dismiss");

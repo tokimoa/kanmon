@@ -1042,3 +1042,169 @@ dialog details {
     margin-bottom: 17px;
   }
 }
+.permissions {
+  border-top: 1px solid var(--line);
+  margin: 5px 0 12px;
+  padding-top: 10px;
+}
+.permissions-row,
+.allow-title,
+.permissions label,
+.scope-line,
+.locked summary,
+.decision,
+.route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.permissions-row,
+.scope-line,
+.decision {
+  flex-wrap: wrap;
+}
+.allow-title,
+.permissions label,
+.locked summary,
+.scope-card,
+.decision,
+.route,
+.answered {
+  font-size: 12px;
+}
+.allow-title {
+  font-weight: 650;
+}
+.allow-title select {
+  width: auto;
+  flex: 0 0 95px;
+  margin-left: auto;
+  padding: 5px 10px;
+  font-size: 13px;
+  background: #f3f8f7;
+  border-radius: 6px;
+}
+.permissions label {
+  font-weight: 500;
+  margin: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.permissions input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+.permissions-row {
+  gap: 10px;
+  margin: 9px 0 3px;
+}
+.permissions .model {
+  padding: 8px 0 0;
+}
+.permissions svg,
+.scope-line svg,
+.locked svg,
+.decision svg {
+  width: 15px;
+  height: 15px;
+  color: var(--teal);
+}
+.scope-card {
+  background: #f1f6f6;
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 10px 0;
+}
+.scope-line {
+  color: #154c45;
+  gap: 7px;
+}
+.scope-line span {
+  border-left: 1px solid #bacfcc;
+  padding-left: 7px;
+}
+.scope-card small {
+  margin-top: 5px;
+  font-size: 12px;
+}
+.locked {
+  margin: 8px 0;
+  color: var(--teal);
+}
+.locked summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.locked summary:after {
+  content: "＋";
+  margin-left: auto;
+}
+.locked[open] summary:after {
+  content: "−";
+}
+.locked pre {
+  overflow: auto;
+  line-height: 1.5;
+}
+.route {
+  margin-top: 10px;
+  justify-content: space-between;
+  color: var(--teal);
+}
+.route span:before,
+.route span:after {
+  content: " · ";
+}
+.decision {
+  background: #fff3dc;
+  color: #764513;
+  border-radius: 10px;
+  padding: 14px 12px;
+  margin: 14px 0;
+}
+.decision p {
+  width: 100%;
+  margin: 2px 0;
+  line-height: 1.6;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.answered {
+  display: block;
+  color: var(--teal);
+  overflow-wrap: anywhere;
+}
+#status {
+  line-height: 1.6;
+}
+.lineage b,
+.lineage span {
+  white-space: nowrap;
+}
+.lineage {
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+.answered {
+  padding: 10px 12px;
+  border: 1px solid #badcd2;
+  border-radius: 9px;
+  line-height: 1.6;
+  margin: 8px 0;
+}
+.answered strong {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.answered svg {
+  width: 15px;
+  height: 15px;
+}
+.answered div {
+  color: var(--dim);
+  margin-top: 3px;
+}
+.scope-card small {
+  line-height: 1.5;
+}

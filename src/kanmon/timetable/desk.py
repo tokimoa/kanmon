@@ -4,11 +4,20 @@ from dataclasses import asdict
 from threading import Lock
 
 from kanmon.core import Draft, Engine, Invalid
-from .agent import plan_move
+from .agent import plan_move, provider
+from .intent import suffix, check_position, preflight, extract
 from .domain import Timetable, rows, slots
 from .batch import search
-from .planning import interpret, parse, dump
-from .venue import ROOMS, TALKS, AVAILABILITY
+from .planning import interpret, parse, dump, clock
+from .venue import ROOMS, TALKS, AVAILABILITY, Slot
+
+
+def permitted(contract, option):
+    try:
+        check_position(contract, Slot(option["room"], option["start"]))
+        return True
+    except Invalid:
+        return False
 
 
 def present(plan):
@@ -20,7 +29,31 @@ def present(plan):
     for field in ("trace", "batch"):
         if field in details:
             result[field] = details[field]
+    if "contract" in details:
+        result["contract"] = details["contract"]
+        contract = details["contract"]
+        result["choices"] = [o for o in result["choices"] if permitted(contract, o)]
+        result["yaml"] += suffix(details["contract"])
+        result["question_text"] = details.get("question_text", "")
+        result["candidates"] = details.get("candidates", {})
     return result
+
+
+def edit_document(state, previous, text):
+    if not previous:
+        raise Invalid("編集対象がありません。")
+    details = previous["details"]
+    contract = details.get("contract")
+    if not contract:
+        return Draft(previous["scope"], text, previous["request"])
+    locked = suffix(contract).rstrip()
+    if not text.rstrip().endswith("\n" + locked):
+        raise Invalid("依頼と委任条件は固定です。保存した版の moves だけを編集してください。")
+    moves = text.rstrip().removesuffix(locked)
+    key = previous["scope"][0]
+    slot = parse(moves, [key])[key]
+    check_position(contract, slot)
+    return Draft([key], dump({key: slot}), previous["request"], details=details)
 
 
 FIELDS = {
@@ -64,6 +97,7 @@ class Desk:
             talks=rows(TALKS),
             availability=AVAILABILITY,
             online=self.model is not None,
+            provider=provider(self.model),
             policy=asdict(self.policy),
         )
 
@@ -130,6 +164,7 @@ class Desk:
             ):
                 raise Invalid("この案の対象は変更できません。")
             current = board | parse(previous["document"], [key])
+        explicit = "limits" in payload
         limits = payload.get("limits", dict(allow_room=False, limit=30, flex=False))
         if (
             not isinstance(limits, dict)
@@ -140,6 +175,15 @@ class Desk:
             or limits["limit"] not in (0, 15, 30, 45, 60)
         ):
             raise Invalid("許可範囲を確認してください。")
+        if not explicit and not payload["online"]:
+            # Offline compatibility: derive only permissions in a recognized command.
+            intent = extract(preflight(text, key), board[key], current[key])
+            if intent:
+                limits = dict(
+                    allow_room=intent.target.room != current[key].room or intent.policy == "time",
+                    limit=max(30, abs(intent.target.start - current[key].start)),
+                    flex=intent.policy in ("room", "earliest"),
+                )
         changes, trace = plan_move(
             board,
             key,
@@ -158,7 +202,17 @@ class Desk:
                 dump(changes),
                 text,
                 source=trace["source"],
-                details=dict(trace=trace, intent=rows(parse(trace["requested"], [key]))),
+                options=trace["options"],
+                details=dict(
+                    trace=trace,
+                    intent=rows(parse(trace["requested"], [key])),
+                    contract=trace["contract"],
+                    question_text=trace["question"],
+                    candidates={
+                        name: rows(parse(doc, [key]))[key]
+                        for name, doc in trace["options"].items()
+                    },
+                ),
             )
 
         return self.engine.revise if active else self.engine.propose, build
@@ -170,7 +224,8 @@ class Desk:
             try:
                 operation, build = self.prepare(payload)
             except Invalid as exc:
-                return self.engine.deny("assist", "planner", str(exc))
+                name = provider(self.model if payload.get("online") else None)
+                return self.engine.deny("assist", "planner", f"{name} · {exc}")
             return operation(payload["token"], build, event="assist")
         finally:
             self.planning.release()
@@ -185,11 +240,7 @@ class Desk:
             or payload.keys()
             != FIELDS[action]
             | {"token", "action", "actor"}
-            | (
-                {"limits"}
-                if action == "assist" and payload.get("online") and "limits" in payload
-                else set()
-            )
+            | ({"limits"} if action == "assist" and "limits" in payload else set())
         ):
             return self.engine.deny(action, actor, "入力項目を確認してください。")
         if actor != "planner" and not (actor == "lead" and action == "commit"):
@@ -203,7 +254,7 @@ class Desk:
         elif action == "dismiss":
             result = self.engine.dismiss(token)
         elif action == "edit":
-            result = self.engine.revise(token, text)
+            result = self.engine.revise(token, lambda base, old: edit_document(base, old, text))
         elif action == "assist":
             result = self.assist(payload)
         elif action == "batch":
@@ -215,6 +266,19 @@ class Desk:
         elif action == "answer":
 
             def rebuild(state, previous):
+                if "contract" in previous["details"]:
+                    details = previous["details"]
+                    selected = details["candidates"][payload["priority"]]
+
+                    details["contract"]["intent"]["answer"] = (
+                        f"{selected['room']} {clock(selected['start'])}"
+                    )
+                    return Draft(
+                        previous["scope"],
+                        previous["options"][payload["priority"]],
+                        previous["request"],
+                        details=details,
+                    )
                 batch = previous["details"]["batch"]
                 return self.group(batch["keys"], batch["shift"], payload["priority"])(
                     state, previous
