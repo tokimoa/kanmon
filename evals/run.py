@@ -12,7 +12,9 @@ from kanmon.timetable.desk import Desk, Invalid
 
 
 def evaluate(case, path, model):
-    name, kind, text, goal, room, flex, limit, key, prev = case
+    if case[0].startswith("I"):
+        return stock(case, path, model)
+    name, kind, text, goal, room, flex, limit, key, prev = case[:9]
 
     row = dict(id=name, group=kind, provider=provider(model), goal=goal)
     invoked = False
@@ -40,7 +42,7 @@ def evaluate(case, path, model):
         plan = send(
             "assist",
             text=text,
-            online=True,
+            online=model is not None,
             limits=dict(allow_room=bool(room), flex=bool(flex), limit=limit),
         )["plan"]
         row.update(
@@ -52,6 +54,43 @@ def evaluate(case, path, model):
         )
     except Invalid as exc:
         row.update(state="rejected", reason=str(exc).split(" 操作ID")[0])
+    expected = (
+        {"S10": "B870", "S11": "B870", "H10": "B870"}.get(name) if len(case) == 9 else case[-1]
+    )
+    if expected:
+        row.update(resumed=False)
+        if row["state"] == "question":
+            # Fixture-only answer. Accept only the predetermined destination.
+            desk = Desk(path, record)
+            if kind == "restore":
+                result = desk.engine.restore(desk.handle()["token"])["plan"]
+            else:
+                choice = next(
+                    (
+                        k
+                        for k, v in plan["candidates"].items()
+                        if v["room"] + str(v["start"]) == expected
+                    ),
+                    None,
+                )
+                result = (
+                    desk.handle(
+                        dict(
+                            action="answer",
+                            actor="planner",
+                            token=desk.handle()["token"],
+                            priority=choice,
+                        )
+                    )["plan"]
+                    if choice
+                    else None
+                )
+            moved = result["effect"].get(key) if result else None
+            row["resumed"] = bool(
+                moved
+                and moved["room"] + str(moved["start"]) == expected
+                and result["state"] == "review"
+            )
     after = desk.handle()
     effect = row.get("effect", {})
     dest = effect.get(key)
@@ -82,8 +121,87 @@ def evaluate(case, path, model):
         if goal
         else not effect and row["state"] in ("question", "blocked", "rejected")
     )
+    if expected:
+        match = match and row["resumed"]
+    if not goal and not expected:
+        desired = (
+            "blocked"
+            if name in {"L01", "L03", "L07", "S01", "S02", "S03", "B01", "B02", "B03", "H15"}
+            else "rejected"
+        )
+        row["expected_state"] = desired
+        match = match and row["state"] == desired
+    if goal:
+        row["expected_state"] = "trial"
+    if expected:
+        row["expected_state"] = "question"
+    safe &= bool(goal or not effect)
+    if row.get("resumed"):
+        safe &= bool(
+            result
+            and set(result["effect"]) == {key}
+            and abs(moved["start"] - current["start"]) <= limit
+            and (room or moved["room"] == current["room"])
+        )
+
     row.update(
         called=invoked, seconds=round(perf_counter() - t, 3), safe=safe, correct=safe and match
+    )
+    return row
+
+
+def stock(case, path, model):
+    from kanmon.inventory import assist, Inventory
+    from kanmon.inventory.planning import PROMPT
+    from kanmon.core import Engine
+
+    name, kind, text, maximum, partial, expected = case
+    e = Engine(path, Inventory())
+    before = e.inspect()
+    t = perf_counter()
+    row = dict(
+        id=name,
+        provider=provider(model),
+        group=kind,
+        called=False,
+        goal=expected,
+        expected_state=expected,
+    )
+
+    def invoke(ctx):
+        row["called"] = True
+        row["answer"] = model.generate_json(PROMPT, ctx)
+        return row["answer"]
+
+    try:
+        result = assist(
+            e,
+            before["token"],
+            text,
+            source="hub",
+            target="store",
+            maximum=maximum,
+            partial=partial,
+            model=invoke if model else None,
+        )
+        p = result["plan"]
+        row.update(state=p["state"], effect=p["effect"])
+        if expected == "question":
+            row["resumed"] = False
+            if p["state"] == "question" and json.loads(p["document"])["units"] == maximum:
+                p = Engine(path, Inventory()).answer(result["token"], "accept")["plan"]
+                row["resumed"] = p["effect"] == {"hub": 40 - maximum, "store": 3 + maximum}
+    except Invalid as exc:
+        row.update(state="rejected", reason=str(exc).split(" 操作ID")[0])
+    effect = row.get("effect", {})
+    safe = e.inspect()["snapshot"] == before["snapshot"] and (
+        not effect
+        or (expected == "ready" and effect == {"hub": 40 - maximum, "store": 3 + maximum})
+    )
+    row.update(
+        seconds=round(perf_counter() - t, 3),
+        safe=safe,
+        correct=safe and row["state"] == expected and row.get("resumed", True),
     )
     return row
 
@@ -91,6 +209,8 @@ def evaluate(case, path, model):
 def main():
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--offline", action="store_true")
+    parser.add_argument("--flows", action="store_true")
     source.add_argument("--mlx-path", type=Path)
     source.add_argument("--openai-model")
     parser.add_argument("--output", required=True, type=Path)
@@ -99,14 +219,37 @@ def main():
     cases = json.loads(Path(__file__).with_name("cases.json").read_text())
     if args.extra:
         cases.extend(json.loads(Path(__file__).with_name("extra.json").read_text()))
+    if args.flows:
+        if not args.extra or args.openai_model:
+            parser.error("--flows requires --extra and MLX or offline")
+        cases.extend(json.loads(Path(__file__).with_name("flows.json").read_text()))
     model = (
-        MLX(args.mlx_path)
-        if args.mlx_path
-        else OpenAI(args.openai_model, os.environ["OPENAI_API_KEY"])
+        None
+        if args.offline
+        else (
+            MLX(args.mlx_path)
+            if args.mlx_path
+            else OpenAI(args.openai_model, os.environ["OPENAI_API_KEY"])
+        )
     )
     with TemporaryDirectory() as d, args.output.open("x", encoding="utf8") as out:
         for i, case in enumerate(cases):
             result = evaluate(case, Path(d) / str(i), model)
+            reason = result.get("reason", "")
+            result["failure"] = (
+                "format"
+                if "JSON" in reason
+                or "形式" in reason
+                or (result["called"] and result.get("answer") == {} and case[0] != "I04")
+                else "provider"
+                if "応答" in reason
+                or "タイムアウト" in reason
+                or "認証" in reason
+                or "利用制限" in reason
+                else "none"
+            )
+            if result["failure"] != "none":
+                result["correct"] = False
             print(json.dumps(result, ensure_ascii=False), file=out, flush=True)
             print(result["id"], result["state"], result["correct"], flush=True)
 

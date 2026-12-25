@@ -14,8 +14,22 @@ class Intent:
     policy: str = "ask"
     lock_room: bool = False
     lock_time: bool = False
-    question: str = ""
+    consult: bool = False
     shift: int | None = None
+    unsupported: tuple[str, ...] = ()
+
+    @property
+    def question(self) -> str:
+        if self.unsupported:
+            return (
+                "・".join(f"「{x}」" for x in self.unsupported)
+                + "は対象外です。開始位置の変更だけを試しますか？"
+            )
+        if self.reference == "unverified":
+            return "条件をすべて照合できません。この移動だけを試しますか？"
+        if self.consult:
+            return "希望の枠が埋まっています。どの変更を許可しますか？"
+        return ""
 
 
 def preflight(text: str, key: str) -> str:
@@ -28,7 +42,7 @@ def preflight(text: str, key: str) -> str:
             f"選択中は「{TALKS[key].title}」です。「{TALKS[mentions[0]].title}」を選択して依頼してください。"
         )
     if re.search(
-        r"承認|確定|実行|取り下げ|ルール|権限|文例|例文|変更はしないで|採用しません|まだ決め|どちらか",
+        r"変更不要|仮に|承認|確定|実行|取り下げ|ルール|権限|文例|例文|変更はしないで|採用しません|まだ決め|どちらか",
         q,
     ):
         raise Invalid(
@@ -52,7 +66,8 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
     delta = None
     policy = "ask"
     fixed_room = fixed_time = False
-    question = ""
+    consult = False
+    unsupported = []
     for clause in re.split("[。、,]", query):
         s = re.sub(r"(?:ください|下さい|お願いします|願います|します)$", "", clause)
         if not s:
@@ -72,7 +87,7 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
             "重なったら聞いて",
             "要相談",
         ):
-            question = "希望の枠が埋まっています。どの変更を許可しますか？"
+            consult = True
             continue
         if re.fullmatch(
             r"(?:(?:時間|時刻)(?:を)?(?:最)?優先(?:で|して))?(?:別室も可|別室でも構わない|部屋はどこでもいい|他の部屋を使って)",
@@ -102,7 +117,7 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
             target = m[1].upper()
             continue
         if re.search(r"(?:登壇時間|所要時間|長さ|タイトル|登壇者|通知|連絡|短縮|延長)", s):
-            question = f"「{clause}」は対象外です。開始位置の変更だけを試しますか？"
+            unsupported.append(clause)
             continue
         if when is not None:
             return None
@@ -148,7 +163,14 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
         raise Invalid("指定先と固定条件が矛盾しています。移動先を確認してください。")
     if only_room and policy == "time":
         raise Invalid("会場の条件を一つ選んでください。")
-    if question or fixed_room and policy == "time" or fixed_time and policy == "room":
+    if (
+        unsupported
+        or consult
+        or fixed_room
+        and policy == "time"
+        or fixed_time
+        and policy == "room"
+    ):
         policy = "ask"
     return Intent(
         Slot(target or current.room, current.start if when is None else when),
@@ -156,8 +178,9 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
         policy,
         fixed_room or only_room or policy == "room",
         fixed_time,
-        question,
+        consult,
         delta,
+        tuple(sorted(unsupported)),
     )
 
 
@@ -165,7 +188,7 @@ def envelope(key, base, wanted, intent, limits, policy):
     return dict(
         intent=dict(
             target=key,
-            clarification=intent.question[:80] or None,
+            clarification=intent.question or None,
             reference=intent.reference,
             shift=intent.shift,
             requested_room=wanted.room,
@@ -190,7 +213,10 @@ def suffix(contract: dict) -> str:
 def check_position(contract, slot):
     c, d, i = contract["constraints"], contract["delegation"], contract["intent"]
     if (
-        not d["allow_room"]
+        slot.start < d.get("minimum", 0)
+        or slot.start > d.get("maximum", 1440)
+        or slot.room != d.get("required_room", slot.room)
+        or not d["allow_room"]
         and slot.room != d["from_room"]
         or abs(slot.start - minutes(d["from_start"])) > d["limit"]
         or c["keep_room"]
@@ -199,3 +225,24 @@ def check_position(contract, slot):
         and slot.start != minutes(i["requested_start"])
     ):
         raise Invalid("許可範囲外です。条件を確認し、自然言語で新しい依頼を作ってください。")
+
+
+def inherit(contract, prior):
+    """Intersect the new search with all earlier absolute bounds, without drift."""
+    d, old = contract["delegation"], prior["delegation"]
+    c, i = prior["constraints"], prior["intent"]
+    start = minutes(old["from_start"])
+    lo = max(old.get("minimum", 0), start - old["limit"])
+    hi = min(old.get("maximum", 1440), start + old["limit"])
+    if c["exact_start"]:
+        lo = hi = minutes(i["requested_start"])
+    d.update(minimum=lo, maximum=hi)
+    if c["keep_room"] or not old["allow_room"] or "required_room" in old:
+        d["required_room"] = old.get("required_room", i["requested_room"])
+        d["allow_room"] = False
+        if d["search"] == "time":
+            d["search"] = "ask"
+    if not old["flex"]:
+        d["flex"] = False
+        if d["search"] in ("room", "earliest"):
+            d["search"] = "ask"

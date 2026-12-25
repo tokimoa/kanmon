@@ -45,6 +45,16 @@ class Timetable:
                 o["mode"]: o["yaml"] for o in plan.get("batch", {}).get("options", [])
             }
             plan["details"] = {k: plan.pop(k) for k in ("batch", "trace") if k in plan}
+            if "contract" in plan:
+                from .intent import suffix
+
+                contract = plan.pop("contract")
+                locked = suffix(contract)
+                if not plan["document"].endswith(locked):
+                    raise Invalid("旧版の委任条件が一致しません。")
+                plan["document"] = plan["document"].removesuffix(locked)
+                plan["details"]["contract"] = contract
+                plan["grant"] = {"contract": contract}
             plan.setdefault("reasons", ["告知済み"] if plan["review"] else [])
             db.execute("UPDATE desk SET proposal=?", (json.dumps(plan),))
 
@@ -92,12 +102,54 @@ class Timetable:
             alternatives(board, changes, self.policy) if issues else [],
         )
 
+    def verify_display(self, grant, details):
+        def fixed(data):
+            return {
+                k: v
+                for k, v in data.get("contract", {}).get("intent", {}).items()
+                if k != "answer"
+            }
+
+        if fixed(grant) != fixed(details):
+            raise Invalid("依頼の表示が一致しません。")
+        for section in ("constraints", "delegation"):
+            if grant.get("contract", {}).get(section) != details.get("contract", {}).get(section):
+                raise Invalid("許可範囲外です。表示と委任条件が異なります。")
+
+    def publish(self, grant, decision):
+        from .intent import check_position
+
+        contract = grant.get("contract")
+        if not contract:
+            return decision.choices, {}
+        safe = []
+        for opt in decision.choices:
+            try:
+                check_position(contract, Slot(opt["room"], opt["start"]))
+                safe.append(opt)
+            except Invalid:
+                pass
+        return safe, dict(
+            reason=grant.get("reason", "constraints"),
+            constraints=contract["constraints"],
+            delegation=contract["delegation"],
+            requested={
+                k: v
+                for k, v in contract["intent"].items()
+                if k in ("requested_room", "requested_start", "priority", "target")
+            },
+        )
+
     def validate_context(self, details, changes):
         from .intent import check_position
 
         contract = details.get("contract")
         if contract is None:
             return
+        if "targets" in contract["constraints"]:
+            from .batch import check_group
+
+            return check_group(contract, slots(changes))
         key = contract["intent"]["target"]
         if set(changes) != {key}:
             raise Invalid("委任された対象が異なります。")

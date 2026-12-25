@@ -24,7 +24,7 @@ def public(view):
                 "yaml",
                 "issues",
                 "effect",
-                "batch",
+                "summary",
                 "reasons",
                 "choices",
             )
@@ -60,11 +60,26 @@ def serve(desk):
         )
 
     @app.tool()
-    def plan_group(revision: int, keys: list[str], shift: int) -> str:
+    def plan_group(
+        revision: int,
+        keys: list[str],
+        shift: int,
+        fixed_rooms: list[str] | None = None,
+        exact_times: list[str] | None = None,
+        tolerance: int = 15,
+    ) -> str:
         """Save a proposal for 2-4 talks, shifting by +/-15, 30 or 45 minutes.
         Allow alternate rooms and up to 15 minutes deviation in the same direction.
         On question or review, stop for the human. No execution."""
-        return submit(revision, keys=keys, shift=shift, priority="ask")
+        return submit(
+            revision,
+            keys=keys,
+            shift=shift,
+            priority="ask",
+            constraints=dict(
+                fixed_rooms=fixed_rooms or [], exact_times=exact_times or [], tolerance=tolerance
+            ),
+        )
 
     @app.tool()
     def propose_yaml(revision: int, keys: list[str], yaml: str) -> str:

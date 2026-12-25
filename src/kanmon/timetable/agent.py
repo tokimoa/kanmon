@@ -5,6 +5,7 @@ import re
 from contextlib import closing
 from http.client import HTTPSConnection, HTTPException
 
+from kanmon.local_model import LocalModel
 from .planning import Invalid, clock, compact, dump, interpret, minutes, parse, validate_shape
 from .intent import Intent, preflight, extract, envelope, check_position
 from .policy import Policy, unique
@@ -99,55 +100,14 @@ def provider(model):
     return "外部モデル" if model else "ローカル"
 
 
-class MLX:
-    """Explicitly loaded local weights. No downloads or remote tokenizer code."""
-
-    def __init__(self, path):
-        import os
-
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        if not path.is_dir():
-            raise Invalid("モデルのディレクトリを確認してください。")
-        from mlx_lm import load  # type: ignore[import-not-found]
-
-        self.name = path.name
-        if path.parent.name == "snapshots":
-            self.name = path.parent.parent.name.split("--")[-1] + "@" + path.name[:10]
-        self.model, self.tok = load(
-            str(path.resolve()), tokenizer_config={"trust_remote_code": False}
-        )
-
+class MLX(LocalModel):
     def __call__(self, context):
-        from mlx_lm import generate  # type: ignore[import-not-found]
-        from mlx_lm.sample_utils import make_sampler  # type: ignore[import-not-found]
-
-        messages = [
-            dict(
-                role="system",
-                content=PROMPT
-                + (
-                    "\nReturn only JSON matching this schema: " + json.dumps(SCHEMA)
-                    if "qwen" in self.name.lower()
-                    else "\nReturn a single JSON object only. Keys: room (A/B/C), start (HH:MM), priority (ask/time/room/earliest/clarify). No explanation, markdown or schema."
-                ),
-            ),
-            dict(role="user", content=json.dumps(context, ensure_ascii=False)),
-        ]
-        prompt = self.tok.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+        instruction = PROMPT + (
+            "\nReturn only JSON matching this schema: " + json.dumps(SCHEMA)
+            if "qwen" in self.name.lower()
+            else "\nReturn a single JSON object only. Keys: room (A/B/C), start (HH:MM), priority (ask/time/room/earliest/clarify). No explanation, markdown or schema."
         )
-        output = generate(
-            self.model,
-            self.tok,
-            prompt=prompt,
-            sampler=make_sampler(temp=0),
-            max_tokens=192,
-            verbose=False,
-        )
-        try:
-            return json.loads(output, object_pairs_hook=unique)
-        except ValueError:
-            raise Invalid("モデルの応答が単一の JSON ではありません。") from None
+        return self.generate_json(instruction, context)
 
 
 def local(text, key, current):
@@ -173,7 +133,17 @@ def local(text, key, current):
 
 
 def plan_move(
-    board, key, current, text, model, rules=Policy(), *, allow_room=False, limit=30, flex=False
+    board,
+    key,
+    current,
+    text,
+    model,
+    rules=Policy(),
+    *,
+    allow_room=False,
+    limit=30,
+    flex=False,
+    prior=None,
 ):
     query = preflight(text, key)
     intent = extract(query, board[key], current[key])
@@ -215,6 +185,8 @@ def plan_move(
     ceiling = dict(allow_room=allow_room, limit=limit, flex=flex)
 
     if intent is None:
+        if model and wanted == current[key]:
+            raise Invalid("現在案と同じ位置です。変更先を確認してください。")
         if not model:
             intent = Intent(wanted, "current", policy)
         else:
@@ -223,7 +195,6 @@ def plan_move(
                 "unverified",
                 lock_room=True,
                 lock_time=True,
-                question="条件をすべて照合できません。この移動だけを試しますか？",
             )
     policy = intent.policy
     if (
@@ -234,6 +205,11 @@ def plan_move(
     ):
         policy = "ask"
     contract = envelope(key, current[key], intent.target, intent, ceiling, policy)
+    if prior:
+        from .intent import inherit
+
+        inherit(contract, prior)
+        policy = contract["delegation"]["search"]
     check_position(contract, wanted)
     if wanted != intent.target:
         raise Invalid(
@@ -289,15 +265,15 @@ def plan_move(
                 trace["repaired"] = True
                 break
     options = {}
-    if intent.question and (
-        issues or "対象外" in intent.question or intent.reference == "unverified"
-    ):
+    if intent.question and (issues or intent.unsupported or intent.reference == "unverified"):
         if not issues:
             options["accept"] = dump(changes)
-        elif intent.reference != "unverified" and "対象外" not in intent.question:
+        elif intent.reference != "unverified":
             for o in alternatives(board, changes, rules):
                 slot = Slot(o["room"], o["start"])
-                if permitted(slot) and (slot.start == wanted.start or ceiling["flex"]):
+                if permitted(slot) and (
+                    slot.start == wanted.start or contract["delegation"]["flex"]
+                ):
                     options[str(len(options) + 1)] = dump({key: slot})
         if not options:
             raise Invalid(

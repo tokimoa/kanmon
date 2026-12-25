@@ -31,3 +31,5 @@ NODE_PATH="$PWD/.venv/browser/node_modules" node tests/browser.cjs PORT
 - `uvx mypy@2.5.0 --python-executable .venv/bin/python --check-untyped-defs src/kanmon`
 
 - 委任条件は tests/test_delegation.py で確認します。標準のテストと CI では実モデルを起動しません。[実モデル評価](evals/README.md) は利用者が指定した場合に別の専用環境で実行します。
+
+- rc3 の委任上限・語順・重複受付・再開は tests/test_rc3.py にあります。業務追加時は examples/bounded.py と docs/adapters.md を参照し、grant をモデルに作らせないでください。

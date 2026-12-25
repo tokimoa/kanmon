@@ -22,6 +22,7 @@ class Draft:
     options: dict[str, str] = field(default_factory=dict)
     details: State = field(default_factory=dict)
     source: str = ""
+    grant: State | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,10 @@ class Domain(Protocol):
     def write(self, db: "Session", changes: State) -> None:
         """Apply only the supplied post-images in the caller's transaction."""
         ...
+
+
+class DelegatedDomain(Domain, Protocol):
+    def validate_context(self, grant: State, changes: State) -> None: ...
 
 
 Status = Literal["blocked", "question", "ready", "review", "done"]
@@ -88,6 +93,9 @@ class Plan(TypedDict):
     choices: list[State]
     options: dict[str, str]
     details: State
+    grant: NotRequired[State]
+    guarded: NotRequired[bool]
+    summary: NotRequired[State]
     parent: NotRequired[int]
     actual: NotRequired[State]
     approved_by: NotRequired[str | None]
@@ -117,6 +125,7 @@ class Entry(TypedDict):
 
 
 class AgentPlan(TypedDict):
+    summary: NotRequired[State]
     sequence: int
     state: Status
     scope: list[str]

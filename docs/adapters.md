@@ -91,4 +91,10 @@ uv run --offline --no-sync pytest -q
 
 ## 操作文書に追加の制約を持たせる
 
-任意の `validate_context(details, changes)` で、業務側が保存した条件と変更後の値を照合できます。失敗は Invalid で通知します。通常の評価と同じく外部副作用を起こさないでください。文字列による修正では前の details が引き継がれます。独自のビルダーで再提案する場合は、信頼したホスト側で担当者の委任条件を再構築してください。[時間割での例](rc2.md)
+[DelegatedDomain](../src/kanmon/core/contracts.py) は `validate_context(grant, changes)` を持つ業務向けです。JSON にできる委任条件をホストで作り `Draft.grant` に渡します。表示用の情報は `Draft.details` に入れます。検証が必要なアプリでは `Engine(path, adapter, require_context=True)` を使います。条件付きの Draft は検証関数がなくても通ることがないよう拒否されます。検証関数は書き込みをせず、違反時には Invalid を送出します。[動く例](../examples/bounded.py)
+
+標準回答、独自ビルダー、文字列編集のどれでも初回の grant を保持します。互換性のため、初回に grant を省略すると最初の details が条件になります。新しい条件を与える場合は認証済みの担当者が `engine.redelegate(token, draft)` を呼び出します。Engine は業務固有の条件の意味を推測しません。アダプターには必須項目の検査と、変更後の全行に対する検証を実装してください。ホストとアダプターは信頼境界内に置きます。
+
+任意の `publish(grant, decision)` は公開候補と公開可能な要約を返します。自由文や秘密情報を入れないでください。`verify_display(grant, details)` で表示用の写しと照合できます。新しい操作は [回帰例](../tests/test_rc3.py) のように再起動、回答後の再編集、上限外、権限不足を検証します。
+
+推論の直前に `with operation(操作ID), engine.reserve():` を使い、ブロック内で提案または拒否を1回記録します。操作IDは小文字16進32文字。同じ DB の同一 ID に対する受付を永続化し、推論中に書き込みロックを持ちません。中断時は `receipt` が pending を返します。自動で解放・再送せず、履歴と外部処理の結果を照合してください。別 ID での同じ依頼や外部サービス側の重複は検出できません。

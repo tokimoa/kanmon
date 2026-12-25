@@ -119,6 +119,7 @@ def test_revision_scope_and_privacy(tmp_path):
     result = assist(
         desk,
         "そこから15分遅らせて、部屋はどこでもいい",
+        renew=True,
         online=True,
         limits={"allow_room": True, "limit": 30, "flex": False},
     )

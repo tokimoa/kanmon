@@ -74,6 +74,18 @@ class Inventory:
         reasons = [f"{REVIEW}個以上の移動"] if count >= REVIEW else []
         return Decision(projected, issues, reasons)
 
+    def validate_context(self, grant, changes):
+        if not grant:
+            return
+        if "source" not in grant:
+            raise Invalid("在庫の委任条件を確認してください。")
+        count = grant["balance"] - changes[grant["source"]]
+        if not grant["minimum"] <= count <= grant["maximum"]:
+            raise Invalid("委任された数量の範囲外です。")
+
+    def publish(self, grant, decision):
+        return [], {k: grant[k] for k in ("source", "target", "minimum", "maximum") if k in grant}
+
     def write(self, db, changes):
         for key, value in changes.items():
             db.execute("UPDATE balances SET units=? WHERE bin=?", (value, key))

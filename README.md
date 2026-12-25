@@ -2,12 +2,12 @@
 
 依頼を操作文書に変換し、DB で試行してから人が確定する Python ライブラリです。アプリごとに業務ルールを定義し、版の管理、回答待ち、承認、結果照合、履歴を共通のエンジンに任せます。
 
-**v0.4.0rc2** · [委任条件と再開](docs/rc2.md) · [実モデル評価](docs/evaluation.md) · [安全性の範囲](docs/rc1.md)　デモは個人端末専用です。役割の切り替えは模擬操作です。
+**v0.4.0rc3** · [委任条件と再開](docs/rc3.md) · [実モデル評価](docs/evaluation.md) · [安全性の範囲](docs/rc1.md)　デモは個人端末専用です。役割の切り替えは模擬操作です。
 
 | 試したいこと | 入口 |
 | --- | --- |
-| ブラウザで複数枠を自動調整 | `kanmon demo --new` · [時間割と YAML](docs/design.md) |
-| 同じエンジンで在庫を移動 | `kanmon inventory propose '倉庫から店舗へ12個'` · [在庫と JSON](docs/inventory.md) |
+| 回答から再開し、YAML を修正 | `kanmon demo --new` · [時間割と YAML](docs/design.md) |
+| 同じエンジンで在庫を移動 | `python examples/bounded.py` · [在庫と JSON](docs/inventory.md) |
 | 自分の業務を追加 | [4つのメソッドとテストの書き方](docs/adapters.md) · [チケットの最小例](examples/priority.py) |
 | エージェントから提案 | [時間割の MCP](docs/cooperation.md) · [在庫の MCP](docs/inventory.md) |
 
@@ -25,7 +25,7 @@ Python 3.11 以上。通常の実行には標準ライブラリだけを使い�
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./kanmon-0.4.0rc2-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./kanmon-0.4.0rc3-py3-none-any.whl
 .venv/bin/kanmon demo
 ```
 
@@ -35,23 +35,31 @@ Windows では実行ファイルの場所を `.venv\Scripts\python.exe` と `.ve
 
 ## 最初の90秒で自動調整を試す
 
-初期画面の **候補を探して試行** を押します。「デザインシステム」を「30分遅らせて、時刻優先で別室も可」という依頼です。最初の案が重なると、同じ時刻で空きを探し、Hall A で試行して承認を待ちます。詳細を開くと、元の YAML と競合理由を確認できます。
+1. 初期画面は **迷ったら聞く** の依頼です。**候補を探して試行** を押すと、14:45 の競合で判断を求めます。
+2. **Studio B · 14:30** を選んでください。保存した候補をそのまま再検証して、試行まで進みます。SQLite の「現在」はまだ 855 分、試行は 870 分です。
+3. YAML の `start` だけを `'14:00'` に変更して **再検証**。前の回答との差が出ます。**この変更で試行** を選ぶと試行値は 840 分です。迷ったときは回答前に **戻して再検証** もできます。確定には別の操作が必要です。
+
+![会場か時刻を選んで再開する画面](docs/decision.png)
+
+もう一度、新しい領域で **時刻を優先** を選ぶと、会場変更を許した範囲で Hall A の 14:45 を自動で選び、承認待ちまで進みます。
 
 ![同時刻の別室で試行](docs/agent.png)
 
-**自然言語で続きを依頼** に「15分早めて」と入力すると、直前の案を基準に再試行します。手で直した YAML は **再検証** を押してから次の依頼へ。**保存** で検証対象の moves.yaml をダウンロードできます。ローカルでは限定文法で試せます。[任意の OpenAI 接続と制限](docs/agent.md)も参照してください。
+**保存** で moves.yaml をダウンロードし、**読込** で同じ版に戻せます。`moves` が操作、`intent` が希望、`constraints` が固定条件、`delegation` が委任範囲です。追加依頼ではそれまでの制約を引き継ぎます。[実モデルとの接続](docs/agent.md)は任意です。
 
-**読込** で手元のファイルを開くと、検証前の変更行が色付きで並びます。再検証すると版が進みます。同じ枠のまま、自然言語とファイルを行き来できます。別の例を試すときは、もう一つのターミナルで `kanmon demo --new` を実行すると、この案を維持できます。
+## 在庫移動で同じ仕組みを試す
 
-「迷ったら聞く」で依頼すると、希望時刻が埋まっているときだけ質問が出ます。回答後は自動で再検証します。保存した YAML は moves が変更案、intent が希望、constraints が固定条件、delegation が今回の委任範囲です。モデルなしでも試せます。[手元の実モデルや OpenAI に接続する](docs/agent.md)
+```sh
+kanmon inventory --db stock.sqlite assist '倉庫から店舗へ12個' --source hub --target store --maximum 5
+```
 
-![会場か時刻を選んで再開する画面](docs/decision.png)
+5個まで許可すると、12個から減らしてよいかを尋ねます。新規 DB で同じコマンドに `--partial` を足すと、5個まで自動で試行します。[JSON を直して再計画する](docs/inventory.md) · [実行できる Python 例](examples/bounded.py)
 
 ## 2枠をまとめて任せる
 
 「複数枠」で初期選択の「余白の設計」と「デザインシステム」を30分遅らせます。「迷ったら聞く」を選んで **組み合わせを探す** と、81通りのうち8通りが適合します。希望時刻を維持するなら Hall A の 14:45、会場を維持するなら Studio B の 14:30。回答すると、選んだ案を再検証して2枠をまとめて試行します。
 
-![MCP の提案に人が答える画面](docs/cooperation.png)
+![2枠の提案に人が答える画面](docs/cooperation.png)
 
 [外部ルールの設定と MCP 接続](docs/cooperation.md) から同じ計画を外部エージェントにも依頼できます。通常のブラウザ版は MCP の追加インストール不要です。
 

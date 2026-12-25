@@ -105,6 +105,14 @@ function calendar(plan) {
 }
 let automatic = true,
   group = false;
+function checkedLocks(name) {
+  return Array.from(
+    document.querySelectorAll(
+      `[data-bound]:not([hidden]) input[name=${name}]:checked`,
+    ),
+    (x) => x.value,
+  );
+}
 function batchForm() {
   const selected = key === "grid" ? ["grid", "orbit"] : [key, "grid"];
   return `<fieldset><legend>動かす枠を選択 · 2〜4件</legend>${Object.keys(
@@ -117,7 +125,15 @@ function batchForm() {
     )
     .join("")}</fieldset>
  <div class="filters"><select aria-label="移動幅" id="shift">${[15, 30, 45, -15, -30, -45].map((n) => `<option value="${n}" ${n === 30 ? "selected" : ""}>${Math.abs(n)}分${n > 0 ? "遅らせる" : "早める"}</option>`).join("")}</select><select aria-label="優先条件" id="priority"><option value="ask">迷ったら聞く</option><option value="time">時刻優先</option><option value="room">会場優先</option></select></div>
- <p>別室と希望時刻の前後15分まで探索します。移動方向は変えません。</p>
+ <details class="bounds"><summary>固定条件 · 優先より先に適用</summary>
+ <select id="tolerance" aria-label="全枠の許容幅"><option value="15">希望時刻の前後15分まで</option><option value="0">全枠の希望時刻を固定</option></select>
+ <div id="locks">${Object.keys(data.board)
+   .map(
+     (k) =>
+       `<div data-bound="${k}" ${selected.includes(k) ? "" : "hidden"}><span>${data.talks[k].title}</span><label><input type="checkbox" name="fixed" value="${k}">会場固定</label><label><input type="checkbox" name="exact" value="${k}">時刻固定</label></div>`,
+   )
+   .join("")}</div></details>
+ <small>優先だけでは固定されません。移動方向は維持します。</small>
  <button class="primary" id="batch">${icon("spark")}組み合わせを探す</button>`;
 }
 function progress(p) {
@@ -126,14 +142,24 @@ function progress(p) {
   return `<div class="progress">${icon("spark")} ${b.checked} 通りを探索 · ${b.valid} 件が適合</div>`;
 }
 function question(p) {
-  if (p.contract) return requestDecision(p);
-  return `${version(p)}${progress(p)}${diff(p)}
- <div class="notice red">${p.issues.map((i) => esc(i.message)).join(" ")}</div>
- <h4>どちらを優先しますか？</h4>
+  if (p.manual)
+    return (
+      version(p) +
+      permissionCard(p) +
+      decisionNote(p) +
+      diff(p) +
+      `<div class="decision"><strong>再確認</strong><p>${esc(p.question_text)}</p></div><button class="primary" data-answer="confirm">この変更で試行</button><details><summary>変更後の YAML</summary><pre>${esc(p.yaml)}</pre></details>` +
+      back(p)
+    );
+  if (!p.batch) return requestDecision(p);
+  const tie = p.batch.options.some((o) => o.mode === "alternate");
+  return `${version(p)}${permissionCard(p)}${progress(p)}${diff(p)}
+ <div class="notice red">${p.issues.map((i) => esc(i.message)).join(" ") || "同じ評価の候補があります。"}</div>
+ <h4>${tie ? "同点の2案です。どの配置にしますか？" : "どちらを優先しますか？"}</h4>
  ${p.batch.options
    .map(
      (o) =>
-       `<button class="answer" data-answer="${o.mode}"><strong>${o.mode === "time" ? "希望時刻を優先" : "会場維持を優先"}${icon("arrow")}</strong>${p.scope
+       `<button class="answer" data-answer="${o.mode}"><strong>${tie ? (o.mode === "time" ? "配置 A" : "配置 B") : o.mode === "time" ? "希望時刻を優先" : "会場維持を優先"}${icon("arrow")}</strong>${p.scope
          .filter((k) =>
            p.batch.options.some(
              (other) => loc(other.destinations[k]) !== loc(o.destinations[k]),
@@ -171,18 +197,24 @@ function shortName(value) {
     .replace(/^MLX · /, "")
     .replace(/-4bit@[0-9a-f]+$/, "");
 }
+function back(p) {
+  return `${p.parent ? `<button id="restore">版 ${p.parent} に戻して再検証</button>` : ""}<button class="plain" id="cancel">案を取り下げる</button>`;
+}
 function version(p) {
   const source = origin(p);
   const step =
-    p.event === "assist"
-      ? p.trace?.source
-      : p.event === "answer"
-        ? "条件を選択"
-        : p.event === "edit"
-          ? "手動で編集"
-          : source;
+    p.event === "restore"
+      ? "前案を再検証"
+      : p.event === "assist"
+        ? p.trace?.source
+        : p.event === "answer"
+          ? "条件を選択"
+          : p.event === "edit"
+            ? "手動で編集"
+            : source;
   return `<div class="lineage"><b>版 ${p.sequence}</b> ${esc(shortName(step))}${step !== source && !p.parent ? " · " + esc(shortName(source)) : ""}${p.parent ? `<span>版 ${p.parent} から更新</span>` : ""}</div>
- <small class="req">依頼　${esc(p.request)}</small>`;
+ <small class="req">依頼　${esc(p.request)}</small>
+ ${p.contract ? `<div class="journey"><span>${p.batch ? "組み合わせ" : p.trace?.limits ? "AI 解釈" : "限定文法"}</span><span>条件照合</span><strong>${{ question: "回答待ち", blocked: "競合あり", review: "承認待ち", ready: "試行済み", done: "反映済み" }[p.state]}</strong></div>` : ""}`;
 }
 function difference(p) {
   const changes = p.scope
@@ -208,7 +240,9 @@ function difference(p) {
     room: "会場維持を優先",
     time: "希望時刻を優先",
     earliest: "最初の空き",
-  }[p.selection || p.batch?.priority || p.trace?.priority];
+  }[
+    p.manual ? "manual" : p.selection || p.batch?.priority || p.trace?.priority
+  ];
   return changes
     ? `<div class="deviation"><strong>${icon("clock")}希望との差${rule ? "　" + rule : ""}</strong>${changes}</div>`
     : "";
@@ -257,12 +291,25 @@ function connection(follow) {
  <div class="allow-title">${icon("lock")}今回の委任範囲<select id="limit" aria-label="現在案からの移動幅">${[0, 15, 30, 45, 60].map((v) => `<option value="${v}" ${v === 30 ? "selected" : ""}>${v ? "±" + v + "分" : "時刻固定"}</option>`).join("")}</select></div>
  <div class="permissions-row"><label><input type="checkbox" id="rooms" ${follow ? "" : "checked"}>別室への移動</label>
  <label><input type="checkbox" id="flex" ${follow ? "" : "checked"}>時刻の再探索</label></div>
+ ${follow && active()?.contract ? '<label class="model"><input type="checkbox" id="renew">以前の条件を解除して再委任</label><small>通常は以前の条件も引き継ぎます。</small>' : ""}
  ${data.online ? `<label class="model"><input type="checkbox" id="online">今回だけ ${esc(shortName(data.provider))} を使用</label><small hidden id="permissions">${data.provider.startsWith("OpenAI") ? "依頼、対象名、元と現在の配置、会場名を外部に送ります。" : "この端末で推論します。"}</small>` : ""}
  </div>`;
 }
 function permissionCard(p) {
   if (!p.contract) return "";
   const { constraints: c, delegation: d, intent: i } = p.contract;
+  if (p.batch)
+    return `<div class="scope-card"><strong>${icon("lock")} 希望から ±${d.tolerance}分 · ${d.shift > 0 ? "後ろ" : "前"}へ</strong>${p.scope
+      .map((k) => {
+        const a = [
+          c.fixed_rooms.includes(k) ? "会場固定" : "",
+          c.exact_times.includes(k) ? "時刻固定" : "",
+        ].filter(Boolean);
+        return a.length
+          ? `<small>${data.talks[k].title} · ${a.join(" / ")}</small>`
+          : "";
+      })
+      .join("")}</div>`;
   const base =
     i.reference === "original"
       ? "元の時間割基準"
@@ -281,9 +328,21 @@ function permissionCard(p) {
     : d.flex
       ? "再探索可"
       : "再探索なし";
-  return `<div class="scope-card"><div class="scope-line">${icon("lock")}<strong>${room}</strong><span>±${d.limit}分</span><span>${timing}</span></div><small>${base} · ${i.shift ? (i.shift > 0 ? "+" : "") + i.shift + "分 → " : ""}希望 ${data.rooms[i.requested_room].name} · ${i.requested_start}</small></div>`;
+  return `<div class="scope-card"><div class="scope-line">${icon("lock")}<strong>${room}</strong><span>±${d.limit}分</span><span>${timing}</span></div><small>${base} · ${i.shift ? (i.shift > 0 ? "+" : "") + i.shift + "分 → " : ""}希望 ${data.rooms[i.requested_room].name} · ${i.requested_start}</small>${p.renewed ? "<small>再委任済み</small>" : d.minimum != null ? `<small>継承した範囲　${d.required_room || ""} ${time(d.minimum)}–${time(d.maximum)}</small>` : ""}</div>`;
 }
 function decisionNote(p) {
+  if (p.manual)
+    return `<div class="answered"><strong>${p.selection ? "手修正を確認済み" : p.changed_from ? "前回の回答から変更" : "手動で再指定"}</strong>${
+      p.changed_from
+        ? p.scope
+            .filter((k) => loc(p.changed_from[k]) !== loc(p.changes[k]))
+            .map(
+              (k) =>
+                `<div>${data.talks[k].title} · ${loc(p.changed_from[k])} → ${loc(p.changes[k])}</div>`,
+            )
+            .join("")
+        : ""
+    }</div>`;
   if (!p.question_text || !p.selection) return "";
   const picked = p.candidates[p.selection];
   if (!picked) return "";
@@ -302,7 +361,7 @@ function requestDecision(p) {
    .join("")}
  <small>回答後に再検証します。まだ確定しません。</small>
  <details class="revision"><summary>判断前の YAML</summary><pre>${esc(p.yaml)}</pre></details>
- <button class="plain" id="cancel">案を取り下げる</button>`
+ ${back(p)}`
   );
 }
 function moveText(p) {
@@ -331,8 +390,8 @@ async function readFile(input) {
   try {
     const text = await file.text();
     if (editor !== $("#yaml") || busy) return;
-    if (text.length > 1024)
-      return notify("1024文字以下の YAML を選んでください。");
+    if (text.length > 4096)
+      return notify("4096文字以下の YAML を選んでください。");
     const extra = fixedText(data.plan).trimEnd();
     if (extra && !text.trimEnd().endsWith(extra))
       return notify(
@@ -361,7 +420,7 @@ function assistantInput(follow = false) {
         "30分遅らせて。希望時刻が埋まっていたら相談してください。",
       ];
   return `<label for="${id}">${follow ? "この YAML から再調整" : "この枠だけを自動調整"}</label>
- <div class="input"><textarea id="${id}" rows="2" maxlength="1024" placeholder="例　15分早めて">${follow ? "" : samples[0]}</textarea>
+ <div class="input"><textarea id="${id}" rows="2" maxlength="1024" placeholder="例　15分早めて">${follow ? "" : samples[2]}</textarea>
  ${connection(follow)}<button class="primary" id="assist">${icon("spark")}${follow ? "案を更新" : "候補を探して試行"}</button></div>
  <div class="chips">${samples.map((x, i) => `<button data-prompt="${x}">${follow ? ["15分早める", "B室を優先"][i] : ["時刻を優先", "最初の空き", "迷ったら聞く"][i]}</button>`).join("")}</div>
 `;
@@ -447,10 +506,10 @@ function render() {
   $("#app").innerHTML =
     `<nav><div class="logo"><span></span><span></span></div><button id="home" title="時間割" aria-label="時間割">${icon("calendar")}</button><button id="history" title="操作履歴" aria-label="操作履歴">${icon("history")}</button><button id="help" aria-label="使い方" title="使い方">${icon("help")}</button></nav>
  <header><b>Kanmon</b><span>/</span>Kite Summit 2027 <small><i></i>ローカル DB</small><em>${actor === "lead" ? "責" : "調"}</em>${roles[actor]}</header>
- <main><div class="heading"><h1>タイムテーブル</h1>${p ? `<div class="toggle"><button id="before" aria-pressed="${!preview}">変更前</button><button id="after" aria-pressed="${preview}">${p.state === "done" ? "反映後" : "変更案"}</button></div>` : "<small>3 会場　/　10 セッション</small>"}</div>
+ <main tabindex="-1"><div class="heading"><h1>タイムテーブル</h1>${p ? `<div class="toggle"><button id="before" aria-pressed="${!preview}">変更前</button><button id="after" aria-pressed="${preview}">${p.state === "done" ? "反映後" : "変更案"}</button></div>` : "<small>3 会場　/　10 セッション</small>"}</div>
  <div class="meta">${icon("calendar")}2027年9月18日（土）<small>${icon("lock")}告知済み</small></div>
- <button id="jump" class="primary">${icon("spark")}${p ? "案を確認する" : "選択した枠を調整する"}</button><div class="grid">${calendar(p)}</div></main>
- <aside tabindex="-1" aria-label="調整パネル"><h2>${icon("spark")}調整アシスタント<button id="rules" title="業務ルール">ルール</button></h2>${p ? adjust(p) + '<button class="plain" id="another">別の例を試す</button>' : compose()}</aside>`;
+ <button id="jump" class="primary">${icon("spark")}${data.talks[key].title} · 変更案へ</button><div class="grid">${calendar(p)}</div></main>
+ <aside tabindex="-1" aria-label="調整パネル"><button id="backBoard">↑ 時間割へ · ${data.talks[key].title}</button><h2>${icon("spark")}調整アシスタント<button id="rules" title="業務ルール">ルール</button></h2>${p ? adjust(p) + '<button class="plain" id="another">別の例を試す</button>' : compose()}</aside>`;
   const input = $("#follow") || $("#query");
   if (input && drafts.has(draftKey())) {
     const saved = drafts.get(draftKey());
@@ -564,6 +623,8 @@ const labels = new Map(
     batch: "複数枠",
     draft: "YAML",
     question: "回答待ち",
+    restore: "前案を再検証",
+    pending: "処理中または結果不明",
     answer: "回答",
     assist: "自動調整",
     suggest: "依頼",
@@ -599,8 +660,9 @@ function historyView() {
 }
 document.addEventListener("input", (e) => {
   if (e.target.name === "scope") {
+    $(`[data-bound="${e.target.value}"]`).hidden = !e.target.checked;
     document.querySelectorAll("[data-slot]").forEach((el) => {
-      const on = $(`input[value="${el.dataset.slot}"]`).checked;
+      const on = $(`input[name=scope][value="${el.dataset.slot}"]`).checked;
       el.classList.toggle("selected", on);
       el.setAttribute("aria-pressed", on);
     });
@@ -628,7 +690,7 @@ document.addEventListener("click", (e) => {
   if (slot) {
     remember();
     if (group && !p) {
-      const box = $(`input[value="${slot}"]`);
+      const box = $(`input[name=scope][value="${slot}"]`);
       box.click();
       return;
     }
@@ -703,6 +765,11 @@ document.addEventListener("click", (e) => {
         ),
         shift: Number($("#shift").value),
         priority: $("#priority").value,
+        constraints: {
+          tolerance: Number($("#tolerance").value),
+          fixed_rooms: checkedLocks("fixed"),
+          exact_times: checkedLocks("exact"),
+        },
       });
     case "group":
     case "manual":
@@ -716,6 +783,12 @@ document.addEventListener("click", (e) => {
       return $("#import").click();
     case "revert":
       return replaceYAML(moveText(data.plan));
+    case "restore":
+      return send("restore");
+    case "backBoard":
+      $("main").focus();
+      $("main").scrollIntoView();
+      return;
     case "jump":
       $("aside").focus();
       $("aside").scrollIntoView({ block: "start" });
@@ -732,6 +805,7 @@ document.addEventListener("click", (e) => {
         text: ($("#follow") || $("#query")).value,
         key,
         online: !!$("#online")?.checked,
+        renew: !!$("#renew")?.checked,
         limits: {
           allow_room: $("#rooms").checked,
           limit: Number($("#limit").value),

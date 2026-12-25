@@ -1,23 +1,16 @@
 """Timetable transport facade. Workflow and persistence live in kanmon.core."""
 
 from dataclasses import asdict
+from copy import deepcopy
 from threading import Lock
 
 from kanmon.core import Draft, Engine, Invalid
 from .agent import plan_move, provider
-from .intent import suffix, check_position, preflight, extract
+from .intent import suffix, preflight, extract
 from .domain import Timetable, rows, slots
 from .batch import search
-from .planning import interpret, parse, dump, clock
-from .venue import ROOMS, TALKS, AVAILABILITY, Slot
-
-
-def permitted(contract, option):
-    try:
-        check_position(contract, Slot(option["room"], option["start"]))
-        return True
-    except Invalid:
-        return False
+from .planning import interpret, parse, dump, clock, minutes
+from .venue import ROOMS, TALKS, AVAILABILITY
 
 
 def present(plan):
@@ -26,20 +19,20 @@ def present(plan):
     result = plan.copy()
     result["yaml"] = result.pop("document")
     details = result.pop("details", {})
-    for field in ("trace", "batch"):
+    result.pop("grant", None)
+    for field in ("trace", "batch", "manual", "changed_from", "renewed"):
         if field in details:
             result[field] = details[field]
     if "contract" in details:
         result["contract"] = details["contract"]
-        contract = details["contract"]
-        result["choices"] = [o for o in result["choices"] if permitted(contract, o)]
+
         result["yaml"] += suffix(details["contract"])
         result["question_text"] = details.get("question_text", "")
         result["candidates"] = details.get("candidates", {})
     return result
 
 
-def edit_document(state, previous, text):
+def edit_document(state, previous, text, details_policy):
     if not previous:
         raise Invalid("編集対象がありません。")
     details = previous["details"]
@@ -50,13 +43,42 @@ def edit_document(state, previous, text):
     if not text.rstrip().endswith("\n" + locked):
         raise Invalid("依頼と委任条件は固定です。保存した版の moves だけを編集してください。")
     moves = text.rstrip().removesuffix(locked)
-    key = previous["scope"][0]
-    slot = parse(moves, [key])[key]
-    check_position(contract, slot)
-    return Draft([key], dump({key: slot}), previous["request"], details=details)
+    scope = previous["scope"]
+    changes = parse(moves, scope)
+    doc = dump(changes)
+    if rows(changes) == previous["changes"]:
+        return Draft(scope, doc, previous["request"], details=details)
+    why = []
+    info = contract["intent"]
+    if previous.get("selection") or details.get("changed_from"):
+        details["changed_from"] = details.get("changed_from", previous["changes"])
+        why.append("前回の回答から変更")
+    if "batch" not in details:
+        delta = abs(changes[scope[0]].start - minutes(info["requested_start"]))
+        if contract["delegation"]["search"] == "room" and delta > 30:
+            why.append(f"希望から{delta}分離れ、自動探索の前後30分を超えます")
+    info.pop("answer", None)
+    details.pop("candidates", None)
+    details.pop("question_text", None)
+    if "trace" in details:
+        details["trace"]["options"] = {}
+        details["trace"]["contract"] = contract
+    if "batch" in details:
+        details["batch"]["options"] = []
+        details["batch"]["priority"] = "manual"
+    details["manual"] = True
+    options = {}
+    from .rules import gate
+
+    if why and not gate(slots(state), changes, details_policy)[0]:
+        options = {"confirm": doc}
+        details["question_text"] = "。".join(why) + "。この手修正で試行しますか？"
+        details["candidates"] = {"confirm": rows(changes)[scope[0]]}
+    return Draft(scope, doc, previous["request"], options, details)
 
 
 FIELDS = {
+    "restore": set(),
     "commit": set(),
     "dismiss": set(),
     "edit": {"text"},
@@ -72,7 +94,7 @@ class Desk:
         self.model = model
         self.planning = Lock()
         self.domain = Timetable(policy)
-        self.engine = Engine(path, self.domain)
+        self.engine = Engine(path, self.domain, require_context=True)
         self.path = self.engine.path
         self.transaction = self.engine.transaction
 
@@ -112,23 +134,31 @@ class Desk:
             operation_id=result["operation_id"],
         )
 
-    def group(self, keys, shift, priority):
+    def group(self, keys, shift, priority, constraints=None):
         def build(state, previous):
-            changes, summary = search(slots(state), keys, shift, priority, self.policy)
+            changes, summary = search(
+                slots(state), keys, shift, priority, self.policy, constraints
+            )
             request = f"{len(keys)}枠を{abs(shift)}分" + ("遅らせる" if shift > 0 else "早める")
+            contract = summary.pop("contract")
             options = {o["mode"]: o["yaml"] for o in summary["options"]}
             return Draft(
                 list(changes),
                 dump(changes),
                 request,
                 options,
-                dict(batch=summary, intent=rows(parse(summary["requested"], list(changes)))),
+                dict(
+                    batch=summary,
+                    contract=contract,
+                    intent=rows(parse(summary["requested"], list(changes))),
+                ),
+                grant=dict(contract=contract, reason="compare_schedules"),
             )
 
         return build
 
     def submit(self, revision, **fields):
-        if fields.keys() == FIELDS["batch"]:
+        if fields.keys() - {"constraints"} == FIELDS["batch"]:
             build = self.group(**fields)
             event = "batch"
         elif fields.keys() == {"keys_yaml", "text"}:
@@ -184,6 +214,13 @@ class Desk:
                     limit=max(30, abs(intent.target.start - current[key].start)),
                     flex=intent.policy in ("room", "earliest"),
                 )
+        if payload.get("renew") and (not explicit or not active):
+            raise Invalid("再委任には現在案と新しい条件が必要です。")
+        prior = (
+            previous.get("grant", previous["details"]).get("contract")
+            if previous and active and not payload.get("renew")
+            else None
+        )
         changes, trace = plan_move(
             board,
             key,
@@ -191,6 +228,7 @@ class Desk:
             text,
             self.model if payload["online"] else None,
             self.policy,
+            prior=prior,
             **limits,
         )
 
@@ -202,8 +240,17 @@ class Desk:
                 dump(changes),
                 text,
                 source=trace["source"],
+                grant=dict(
+                    contract=deepcopy(trace["contract"]),
+                    reason="confirm_move"
+                    if "accept" in trace["options"]
+                    else "conflict"
+                    if trace["issues"]
+                    else "movement",
+                ),
                 options=trace["options"],
                 details=dict(
+                    renewed=payload.get("renew", False),
                     trace=trace,
                     intent=rows(parse(trace["requested"], [key])),
                     contract=trace["contract"],
@@ -215,9 +262,13 @@ class Desk:
                 ),
             )
 
-        return self.engine.revise if active else self.engine.propose, build
+        return self.engine.redelegate if active else self.engine.propose, build
 
     def assist(self, payload):
+        with self.engine.reserve():
+            return self._assist(payload)
+
+    def _assist(self, payload):
         if not self.planning.acquire(blocking=False):
             return self.engine.deny("assist", "planner", "すでに提案を作成中です。")
         try:
@@ -240,49 +291,68 @@ class Desk:
             or payload.keys()
             != FIELDS[action]
             | {"token", "action", "actor"}
-            | ({"limits"} if action == "assist" and "limits" in payload else set())
+            | (
+                payload.keys()
+                & (
+                    {"limits", "renew"}
+                    if action == "assist"
+                    else {"constraints"}
+                    if action == "batch"
+                    else set()
+                )
+            )
+            or "renew" in payload
+            and type(payload["renew"]) is not bool
         ):
             return self.engine.deny(action, actor, "入力項目を確認してください。")
         if actor != "planner" and not (actor == "lead" and action == "commit"):
             return self.engine.deny(action, actor, "操作権限がありません。")
         token = payload["token"]
         text = payload.get("text")
-        if "text" in payload and (not isinstance(text, str) or not 0 < len(text) <= 1024):
-            return self.engine.deny(action, actor, "入力は1〜1024文字です。")
+        if "text" in payload and (
+            not isinstance(text, str) or not 0 < len(text) <= (4096 if action == "edit" else 1024)
+        ):
+            return self.engine.deny(action, actor, "依頼は1〜1024文字、編集は1〜4096文字です。")
         if action == "commit":
             result = self.engine.commit(token, actor=actor)
+        elif action == "restore":
+            result = self.engine.restore(token)
         elif action == "dismiss":
             result = self.engine.dismiss(token)
         elif action == "edit":
-            result = self.engine.revise(token, lambda base, old: edit_document(base, old, text))
+            result = self.engine.revise(
+                token, lambda base, old: edit_document(base, old, text, self.policy)
+            )
         elif action == "assist":
             result = self.assist(payload)
         elif action == "batch":
             result = self.engine.propose(
                 token,
-                self.group(payload["keys"], payload["shift"], payload["priority"]),
+                self.group(
+                    payload["keys"],
+                    payload["shift"],
+                    payload["priority"],
+                    payload.get("constraints"),
+                ),
                 event=action,
             )
         elif action == "answer":
 
             def rebuild(state, previous):
-                if "contract" in previous["details"]:
-                    details = previous["details"]
-                    selected = details["candidates"][payload["priority"]]
-
+                details = previous["details"]
+                name = payload["priority"]
+                doc = previous["options"][name]
+                if "batch" in details:
+                    details["batch"]["priority"] = name
+                    details["batch"]["options"] = []
+                    if "contract" in details:
+                        details["contract"]["intent"]["answer"] = name
+                else:
+                    selected = details["candidates"][name]
                     details["contract"]["intent"]["answer"] = (
                         f"{selected['room']} {clock(selected['start'])}"
                     )
-                    return Draft(
-                        previous["scope"],
-                        previous["options"][payload["priority"]],
-                        previous["request"],
-                        details=details,
-                    )
-                batch = previous["details"]["batch"]
-                return self.group(batch["keys"], batch["shift"], payload["priority"])(
-                    state, previous
-                )
+                return Draft(previous["scope"], doc, previous["request"], details=details)
 
             result = self.engine.answer(token, payload["priority"], rebuild)
         else:

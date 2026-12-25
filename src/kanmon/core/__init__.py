@@ -3,6 +3,7 @@
 from .contracts import (
     Decision,
     Domain,
+    DelegatedDomain,
     Draft,
     Invalid,
     State,
@@ -21,6 +22,7 @@ from .engine import Engine, operation
 __all__ = [
     "Decision",
     "Domain",
+    "DelegatedDomain",
     "Draft",
     "Engine",
     "operation",

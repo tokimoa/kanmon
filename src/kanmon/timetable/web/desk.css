@@ -1208,3 +1208,60 @@ dialog details {
 .scope-card small {
   line-height: 1.5;
 }
+
+#backBoard {
+  display: none;
+}
+@media (max-width: 940px) {
+  #backBoard {
+    display: flex;
+    margin-bottom: 16px;
+    color: #295a53;
+  }
+}
+.journey {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0;
+  font-size: 12px;
+  color: #475569;
+}
+.journey span:after {
+  content: "›";
+  margin-left: 6px;
+  color: #768390;
+}
+.journey strong {
+  color: #176353;
+  background: #e3f5ed;
+  border-radius: 5px;
+  padding: 4px 8px;
+}
+.bounds select {
+  width: 100%;
+  margin: 10px 0;
+}
+#locks div:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #e3e6ea;
+  font-size: 12px;
+}
+#locks span {
+  flex: 1 0 100%;
+}
+#locks label,
+.model {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#restore {
+  margin-top: 12px;
+  width: 100%;
+  justify-content: center;
+}

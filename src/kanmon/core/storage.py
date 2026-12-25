@@ -10,6 +10,7 @@ from .contracts import Invalid
 Row = tuple[Any, ...]
 PROTECTED = {
     "kanmon_access",
+    "kanmon_pending",
     "journal",
     "desk",
     "kanmon_domain",

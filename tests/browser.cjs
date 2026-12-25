@@ -35,6 +35,8 @@ async function test() {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("#jump").press("Enter");
     assert(await page.locator("aside:focus").count());
+    await click("#backBoard");
+    assert(await page.locator("main:focus").count());
     await page.setViewportSize({ width: 1280, height: 820 });
     await click("#manual");
     await page.locator("#query").fill("15分早めて");
@@ -46,6 +48,11 @@ async function test() {
     await click("#close");
     await click("#group");
     await shot("group");
+    await click(".bounds summary");
+    await page.check('[name="fixed"][value="orbit"]');
+    await shot("bounds", 390);
+    await page.uncheck('[name="fixed"][value="orbit"]');
+    await page.setViewportSize({ width: 1280, height: 820 });
     await click("#batch");
     await wait('[data-answer="room"]');
     await shot("question");
@@ -90,9 +97,31 @@ async function test() {
     await click('[data-answer="1"]');
     await wait(".answered");
     await shot("picked");
+    const modify = async () => {
+      const field = page.locator("#yaml");
+      await field.fill(
+        (await field.inputValue())
+          .replace("room: B", "room: A")
+          .replace("14:30", "14:45"),
+      );
+      await click("#verify");
+      await wait('[data-answer="confirm"]');
+      assert.doesNotMatch(await page.locator("aside").innerText(), /回答済み/);
+    };
+    await modify();
+    await shot("changed");
+    await click("#restore");
+    await wait("#switch");
+    assert.match(await page.locator("#yaml").inputValue(), /14:30/);
+    await modify();
+    await click('[data-answer="confirm"]');
+    await wait("#switch");
+    assert.match(await page.locator("#yaml").inputValue(), /14:45/);
     await click("#switch");
     await click("#apply");
     await shot("decision-review");
+    assert.doesNotMatch(await page.locator("dialog").innerText(), /回答済み/);
+    assert.match(await page.locator("dialog").innerText(), /手修正を確認済み/);
     await click("#close");
     await click("#cancel");
     await click("#cancel");

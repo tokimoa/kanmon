@@ -1,6 +1,7 @@
 """Transactional workflow for trusted adapters. Actors must be bound by the host."""
 
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -27,6 +28,7 @@ from .contracts import (
 )
 
 DB = sqlite3.Connection
+_claim: ContextVar[str | None] = ContextVar("claim", default=None)
 _request: ContextVar[str | None] = ContextVar("operation", default=None)
 
 
@@ -53,6 +55,7 @@ def agent_view(view: View) -> AgentView:
             effect=plan["effect"],
             reasons=plan["reasons"],
             choices=plan["choices"],
+            summary=plan.get("summary", {}),
         )
         if plan
         else None
@@ -124,15 +127,27 @@ def propose(
 ) -> Plan:
     state: Status
     decision = check(domain, base, draft.scope, draft.document)
-    validate_context(domain, draft.details, decision)
+    grant = draft.details if draft.grant is None else draft.grant
+    guarded = callable(getattr(domain, "validate_context", None))
+    if draft.grant is not None and not guarded:
+        raise Invalid("委任条件の検証が未設定です。")
+    validate_context(domain, grant, decision)
+    verify = getattr(domain, "verify_display", None)
+    if verify:
+        verify(deepcopy(grant), deepcopy(draft.details))
+    publish = getattr(domain, "publish", None)
+    choices, summary = (
+        publish(deepcopy(grant), deepcopy(decision)) if publish else (decision.choices, {})
+    )
     if not isinstance(draft.options, dict) or not all(
         isinstance(k, str) and k for k in draft.options
     ):
         raise Invalid("回答候補を確認してください。")
     if draft.options:
+        summary = summary | {"waiting": "human", "option_count": len(draft.options)}
         for option in draft.options.values():
             candidate = check(domain, base, draft.scope, option)
-            validate_context(domain, draft.details, candidate)
+            validate_context(domain, grant, candidate)
             if candidate.issues:
                 raise Invalid("回答候補に問題があります。")
         state = "question"
@@ -155,7 +170,10 @@ def propose(
         reasons=decision.reasons,
         issues=decision.issues,
         effect=effect,
-        choices=decision.choices,
+        choices=choices,
+        summary=summary,
+        grant=grant,
+        guarded=guarded,
         options=draft.options,
         details=draft.details,
         state=state,
@@ -166,7 +184,14 @@ def run_plan(domain: Domain, db: DB, base: State, plan: Plan, actor: str, subjec
     if plan["state"] not in ("ready", "review"):
         raise Invalid("この案は反映できません。")
     result = check(domain, base, plan["scope"], plan["document"])
-    validate_context(domain, plan["details"], result)
+
+    if plan.get("guarded") and not callable(getattr(domain, "validate_context", None)):
+        raise Invalid("委任条件の検証が未設定です。")
+    validate_context(domain, plan.get("grant", plan["details"]), result)
+    if "grant" in plan:
+        verify = getattr(domain, "verify_display", None)
+        if verify:
+            verify(deepcopy(plan["grant"]), deepcopy(plan["details"]))
     if (
         result.issues
         or encode(plan["changes"]) != encode(plan["effect"])
@@ -223,8 +248,15 @@ class Engine:
     """One active proposal per database. Model calls belong outside this class."""
 
     def __init__(
-        self, path: str | Path, domain: Domain, *, principal: Principal | None = None
+        self,
+        path: str | Path,
+        domain: Domain,
+        *,
+        principal: Principal | None = None,
+        require_context: bool = False,
     ) -> None:
+        if require_context and not callable(getattr(domain, "validate_context", None)):
+            raise Invalid("委任条件の検証が未設定です。")
         self._principal = principal
         if not isinstance(domain.identity, str) or not domain.identity.strip():
             raise Invalid("業務の識別子を指定してください。")
@@ -251,6 +283,9 @@ class Engine:
                 if column not in columns:
                     db.execute(f"ALTER TABLE journal ADD COLUMN {column} TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS kanmon_op ON journal(operation_id)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS kanmon_pending(operation_id TEXT PRIMARY KEY, claim TEXT NOT NULL)"
+            )
             saved = db.execute("SELECT identity FROM kanmon_domain").fetchone()
             existing = db.execute("SELECT 1 FROM desk").fetchone()
             if saved and (saved[0] != domain.identity or not existing):
@@ -309,10 +344,14 @@ class Engine:
                 "SELECT id,stamp,action,actor,outcome,proposal,note,subject,operation_id FROM journal ORDER BY id DESC LIMIT 50"
             )
         ]
+        plan: Plan | None = json.loads(raw)
+        if plan and "grant" not in plan:
+            # Older records may have stored unfiltered choices. Do not publish them.
+            plan["choices"] = []
         return View(
             operation_id=op,
             token=token,
-            plan=json.loads(raw),
+            plan=plan,
             snapshot=read(self.domain, db),
             log=log,
             revision=log[0]["id"] if log else 0,
@@ -333,6 +372,13 @@ class Engine:
             row = db.execute(
                 "SELECT id,action,outcome FROM journal WHERE operation_id=?", (identifier,)
             ).fetchone()
+            if (
+                not row
+                and db.execute(
+                    "SELECT 1 FROM kanmon_pending WHERE operation_id=?", (identifier,)
+                ).fetchone()
+            ):
+                return {"operation_id": identifier, "outcome": "pending"}
         if not row:
             return {"operation_id": identifier, "outcome": "unknown"}
         return dict(operation_id=identifier, sequence=row[0], action=row[1], outcome=row[2])
@@ -345,11 +391,39 @@ class Engine:
                 ).fetchone()[0]
             )
 
+    @staticmethod
+    def _admit(db: DB, oid: str) -> None:
+        if db.execute("SELECT 1 FROM journal WHERE operation_id=?", (oid,)).fetchone():
+            raise Invalid(f"処理済みの操作IDです。{oid}")
+        pending = db.execute(
+            "SELECT claim FROM kanmon_pending WHERE operation_id=?", (oid,)
+        ).fetchone()
+        if pending:
+            if pending[0] != _claim.get():
+                raise Invalid(f"処理中または結果不明です。再送しないでください。{oid}")
+            db.execute("DELETE FROM kanmon_pending WHERE operation_id=?", (oid,))
+
+    @contextmanager
+    def reserve(self) -> Iterator[str]:
+        """Persist admission before external work. An interrupted call stays pending."""
+        oid = _request.get() or secrets.token_hex(16)
+        if _claim.get() is not None:
+            raise Invalid("処理中の操作です。")
+        claim = secrets.token_hex(16)
+        with self.transaction() as db:
+            self._admit(db, oid)
+            db.execute("INSERT INTO kanmon_pending VALUES(?,?)", (oid, claim))
+        marker = _claim.set(claim)
+        try:
+            with operation(oid):
+                yield oid
+        finally:
+            _claim.reset(marker)
+
     def deny(self, action: object, actor: object, message: str) -> NoReturn:
         oid = _request.get() or secrets.token_hex(16)
         with self.transaction() as db:
-            if db.execute("SELECT 1 FROM journal WHERE operation_id=?", (oid,)).fetchone():
-                raise Invalid(f"処理済みの操作IDです。{oid}")
+            self._admit(db, oid)
             record(
                 db,
                 action if isinstance(action, str) else "unknown",
@@ -384,6 +458,15 @@ class Engine:
     def answer(self, token: str, choice: str, rebuild: Builder | None = None) -> View:
         return self._operate("answer", "planner", token, rebuild, choice=choice)
 
+    def redelegate(
+        self, token: str, draft: Draft | Builder, *, event: str = "redelegate"
+    ) -> View:
+        """Host planner explicitly replaces the grant. Normal revisions never do."""
+        return self._operate("redelegate", "planner", token, draft, event=event)
+
+    def restore(self, token: str) -> View:
+        return self._operate("restore", "planner", token)
+
     def dismiss(self, token: str) -> View:
         return self._operate("dismiss", "planner", token)
 
@@ -414,12 +497,34 @@ class Engine:
             raise Invalid("案がありません。")
         if plan and active and encode(base) != encode(plan["base"]):
             raise Invalid("元データが変更されました。")
+        if plan and active and plan.get("guarded") and "grant" not in plan:
+            raise Invalid("委任条件がありません。再提案してください。")
         if action == "commit":
             assert plan is not None
             if not plan.get("authors"):
                 raise Invalid("旧版の案です。再検証または再提案してください。")
             return run_plan(self.domain, db, base, plan, actor, subject)
-        if action == "answer":
+        restored: Plan | None = None
+        if action == "restore":
+            assert plan is not None
+            row = db.execute(
+                "SELECT proposal FROM journal WHERE id=? AND outcome IN ('ready','review','blocked')",
+                (plan.get("parent"),),
+            ).fetchone()
+            if not row or plan["state"] != "question":
+                raise Invalid("復帰できる前案がありません。")
+            restored = json.loads(row[0])
+            assert restored is not None
+            if encode(restored["base"]) != encode(base):
+                raise Invalid("元データが変更されました。")
+            draft = Draft(
+                restored["scope"],
+                restored["document"],
+                restored["request"],
+                details=restored["details"],
+                grant=restored.get("grant") if restored.get("guarded") else None,
+            )
+        elif action == "answer":
             assert plan is not None
             if (
                 plan["state"] != "question"
@@ -429,7 +534,7 @@ class Engine:
                 raise Invalid("回答を確認してください。")
             selected = plan["options"][choice]
             if draft is None:
-                draft = Draft(plan["scope"], selected, plan["request"])
+                draft = Draft(plan["scope"], selected, plan["request"], details=plan["details"])
         elif plan and active and plan["state"] == "question":
             raise Invalid("先に質問に回答してください。")
         if callable(draft):
@@ -440,6 +545,19 @@ class Engine:
             raise Invalid("対象は変更できません。")
         if action == "answer" and draft.document != selected:
             raise Invalid("候補が変更されました。")
+        if plan and active:
+            if plan.get("guarded") and not callable(
+                getattr(self.domain, "validate_context", None)
+            ):
+                raise Invalid("委任条件の検証が未設定です。")
+            if action == "redelegate":
+                if draft.grant is None:
+                    raise Invalid("新しい委任条件が必要です。")
+            elif action != "restore" and callable(getattr(self.domain, "validate_context", None)):
+                inherited = plan.get("grant", plan["details"])
+                if draft.grant is not None and encode(inherited) != encode(draft.grant):
+                    raise Invalid("委任条件の変更には再委任が必要です。")
+                draft = replace(draft, grant=inherited)
         result = propose(self.domain, self.path, base, draft, seq, actor)
         result["author"] = subject
         result["authors"] = [subject]
@@ -451,16 +569,26 @@ class Engine:
         result["intent"] = draft.details.get("intent", result["changes"])
         if plan and active:
             result["initial_request"] = plan.get("initial_request", plan["request"])
-            result["source"] = plan.get("source", plan["owner"])
-            if event != "assist":
+            if action != "redelegate":
+                result["source"] = plan.get("source", plan["owner"])
+            if event != "assist" and action != "redelegate":
                 result["intent"] = plan.get("intent", plan["changes"])
             result["parent"] = plan["sequence"]
             result["previous"] = plan["document"]
             result["original"] = plan.get("original", plan["document"])
             result["origin"] = plan.get("origin", plan["owner"])
             result["authors"] = sorted(set(plan.get("authors", []) + [subject]))
-            if "selection" in plan and event != "assist":
+            if (
+                "selection" in plan
+                and event != "assist"
+                and action == "edit"
+                and result["changes"] == plan["changes"]
+            ):
                 result["selection"] = plan["selection"]
+        if restored:
+            result["intent"] = restored.get("intent", restored["changes"])
+            if "selection" in restored:
+                result["selection"] = restored["selection"]
         if choice:
             result["selection"] = choice
         return result
@@ -498,8 +626,7 @@ class Engine:
     ) -> View:
         error = None
         with self.transaction() as db:
-            if db.execute("SELECT 1 FROM journal WHERE operation_id=?", (oid,)).fetchone():
-                raise Invalid(f"処理済みの操作IDです。{oid}")
+            self._admit(db, oid)
             token, raw = db.execute("SELECT token,proposal FROM desk").fetchone()
             previous = json.loads(raw)
             rev = db.execute("SELECT COALESCE(MAX(id),0) FROM journal").fetchone()[0]
