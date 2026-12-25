@@ -67,7 +67,7 @@ def alternatives(board, changes, policy=Policy()):
             if slot == board[key] or gate(board, {key: slot}, policy)[0]:
                 continue
             options.append(slot)
-    result = []
+    result: list[tuple[str, Slot]] = []
     for label, group in [
         ("同じ会場", [s for s in options if s.room == wanted.room]),
         ("希望時刻", [s for s in options if s.start == wanted.start]),

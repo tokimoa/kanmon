@@ -116,7 +116,12 @@ def test_revision_scope_and_privacy(tmp_path):
             text=before["plan"]["yaml"].replace("14:45", "14:30"),
         )
     )
-    result = assist(desk, "そこから15分遅らせて、部屋はどこでもいい", online=True)
+    result = assist(
+        desk,
+        "そこから15分遅らせて、部屋はどこでもいい",
+        online=True,
+        limits={"allow_room": True, "limit": 30, "flex": False},
+    )
     context = model.call_args.args[0]
     assert set(context) == {"request", "current_yaml", "original", "title", "rooms"}
     assert context["current_yaml"] == edited["plan"]["yaml"]

@@ -42,7 +42,7 @@ from kanmon.core import Engine
 from kanmon.inventory import Inventory, transfer
 
 engine = Engine("sample.sqlite", Inventory())
-before = engine.inspect()
+before = engine.inspect_agent()
 draft = transfer("hub", "store", 12)
 pending = engine.submit(before["revision"], draft)
 assert pending["snapshot"] == {"hub": 40, "store": 3}
@@ -56,6 +56,8 @@ assert pending["plan"]["state"] == "review"
 
 | 呼び出し | 用途 |
 | --- | --- |
+| inspect_agent() | submit と同じ AgentView。業務の snapshot と案の公開項目、revision、operation_id を返します。 |
+| receipt(identifier) | 操作IDから結果を照合。未記録の場合は unknown。 |
 | inspect() | snapshot、plan、log、token、revision を返す。ホスト用の内部表示です。 |
 | propose(token, draft) | 担当者の提案を作成。作業中の案は上書きしません。 |
 | submit(revision, draft) | エージェントから新規提案。revision は拒否を含む直近の記録番号です。 |
@@ -70,8 +72,8 @@ assert pending["plan"]["state"] == "review"
 
 - 完全な返却値はホスト内部用です。外部モデルにエンジンや操作トークンを渡さず、公開項目を明示した提案専用の窓口を作ります。[在庫 MCP](../src/kanmon/inventory/cli.py) が最小例です。
 - 人が確認した版の token をそのまま渡します。競合時に最新 token を取り直して自動実行しないでください。token は本人確認の代わりにはなりません。
-- [エンジン](../src/kanmon/core/engine.py) は SQLite の同じ接続で試行、全体照合、巻き戻しを行います。確定時には元データ・判定・試行値を再照合し、業務変更と履歴を一括で保存します。成否不明なら inspect で確認します。
-- 管理用の desk、journal、kanmon_domain は予約名です。業務用 DB は分けてください。対象は辞書のキー単位の追加・置換です。物理削除や複数 DB をまたぐ確定は扱いません。
+- [エンジン](../src/kanmon/core/engine.py) は メモリ上の SQLite コピーで試行して全体を照合します。snapshot と write に渡す Session は呼び出し中だけ有効です。execute と executemany の結果は読み取り済みの行で、カーソルや接続は渡しません。確定時には元データ・判定・試行値を再照合し、業務変更と履歴を一括で保存します。成否不明なら [操作IDで照合](rc1.md) します。
+- 管理用の desk、journal、kanmon_domain、kanmon_access、settings は予約名です。業務用 DB は分けてください。対象は辞書のキー単位の追加・置換です。物理削除や複数 DB をまたぐ確定は扱いません。
 - アダプターは信頼できる Python コードです。commit、別接続、ファイル操作、外部通知、実機制御は write に入れないでください。snapshot に含めなかった状態の変化は検出できません。大規模データでは全件の照合と履歴保存のコストを評価してください。
 
 ## 回帰テスト

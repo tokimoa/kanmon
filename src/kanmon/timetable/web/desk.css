@@ -8,7 +8,7 @@
   --teal: #00695c;
   --accent: #008879;
   --soft: #dcf6ed;
-  --side: clamp(325px, 26vw, 410px);
+  --side: clamp(360px, 29vw, 430px);
 }
 body {
   margin: 0;
@@ -525,6 +525,7 @@ pre {
   padding: 12px;
 }
 #status {
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #8f4c17;
 }
@@ -898,4 +899,146 @@ select {
   font-size: 12px;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+aside:focus {
+  outline: none;
+}
+aside:focus-visible h2 {
+  color: var(--teal);
+}
+.lineage,
+.working,
+.deviation strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lineage {
+  font-size: 12px;
+  color: #3e5b58;
+  margin-bottom: 8px;
+}
+.lineage b {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #deefe9;
+  color: #005346;
+}
+.lineage span,
+.working button {
+  margin-left: auto;
+}
+.req {
+  font-size: 13px;
+  color: #354c50;
+}
+.deviation {
+  font-size: 12px;
+  border-left: 3px solid #e2a143;
+  background: #fff4df;
+  color: #784317;
+  border-radius: 6px;
+  padding: 9px 11px;
+  margin: 9px 0;
+}
+.deviation strong {
+  margin-bottom: 3px;
+}
+.deviation svg {
+  width: 15px;
+}
+.working {
+  font-weight: 600;
+}
+.revision {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--teal);
+  margin: 10px 0;
+}
+.patch {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 7px;
+  overflow: hidden;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+.patch del,
+.patch ins {
+  display: block;
+  text-decoration: none;
+  padding: 3px 10px;
+  background: #ffe8e5;
+  color: #802d24;
+}
+.patch ins {
+  background: #d9f5e8;
+  color: #045345;
+}
+.limits {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+}
+.limits label {
+  font-size: 12px;
+  font-weight: 500;
+  margin: 9px 0;
+  cursor: pointer;
+}
+.limits input {
+  accent-color: var(--teal);
+}
+.file {
+  gap: 2px;
+}
+.file button {
+  margin: 0;
+  padding: 6px;
+  color: var(--teal);
+}
+.file label {
+  margin-right: auto;
+}
+#verify:enabled {
+  background: var(--teal);
+  color: white;
+}
+#yaml[aria-invalid="true"] {
+  outline: 2px solid #bc382e;
+}
+[role="alert"] {
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+dialog small {
+  overflow-wrap: anywhere;
+}
+dialog pre {
+  overflow: auto;
+}
+dialog details {
+  font-size: 13px;
+}
+#jump {
+  display: none;
+}
+@media (max-width: 940px) {
+  #jump {
+    display: flex;
+    margin: 0 0 14px;
+  }
+  aside {
+    scroll-margin-top: 6px;
+  }
+}
+@media (min-width: 941px) {
+  aside {
+    padding: 24px 6%;
+  }
+  aside h2 {
+    margin-bottom: 17px;
+  }
 }

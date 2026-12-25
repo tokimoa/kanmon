@@ -126,6 +126,8 @@ def test_agent_isolation(tmp_path):
     s = public(d.handle())
     assert not {"token", "log", "online"} & s.keys()
     result = d.submit(s["revision"], keys=["grid", "orbit"], shift=30, priority="ask")
+    assert not {"token", "log"} & result.keys()
+    result = d.handle()
     assert result["plan"]["owner"] == "agent"
     assert result["log"][0]["actor"] == "agent"
     with pytest.raises(Invalid):

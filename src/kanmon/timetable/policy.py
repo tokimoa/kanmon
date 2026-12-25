@@ -30,7 +30,7 @@ class Policy:
             obj = json.loads(raw, object_pairs_hook=unique)
             if not isinstance(obj, dict) or set(obj) != set(cls.__dataclass_fields__):
                 raise ValueError
-            for k, source in [("freeze", TALKS), ("forbid_destinations", ROOMS)]:
+            for k, source in [("freeze", set(TALKS)), ("forbid_destinations", set(ROOMS))]:
                 values = obj[k]
                 if (
                     type(values) is not list

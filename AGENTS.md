@@ -23,3 +23,9 @@ NODE_PATH="$PWD/.venv/browser/node_modules" node tests/browser.cjs PORT
 - 役割の自己承認やエージェントによる確定は許可しません。古い案は再利用せず、成否が不明なら履歴を確認します。
 - 操作を足すときは tests/test_desk.py で競合、拒否、試行後の不変性、同時操作を確認します。画面は src/kanmon/timetable/web と tests/browser.cjs を一緒に変更します。
 - .kanmon-demo はローカル専用です。既存の DB を消したり、入力・実行ログ・認証情報を配布物に含めたりしないでください。
+
+## リリース候補の検証
+
+- tests/test_release.py は試行と確定の分離、役割変更、外部キー、操作ID、モデルの許可範囲を検査します。
+- `uvx mypy@2.5.0 --python-executable .venv/bin/python --strict src/kanmon/core examples`
+- `uvx mypy@2.5.0 --python-executable .venv/bin/python --check-untyped-defs src/kanmon`

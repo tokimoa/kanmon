@@ -29,7 +29,7 @@ def search(board, keys, shift, priority, policy):
                 if (shift + d) * shift > 0
             ]
         )
-    best = {}
+    best: dict[str, tuple[tuple[int, int], dict[str, Slot], dict[str, object]]] = {}
     valid = 0
     checked = 0
     for slots in product(*candidates):

@@ -7,7 +7,10 @@ from .planning import Invalid
 def public(view):
     plan = view["plan"]
     return dict(
-        revision=view["log"][0]["id"] if view["log"] else 0,
+        revision=view["revision"]
+        if "revision" in view
+        else (view["log"][0]["id"] if view["log"] else 0),
+        operation_id=view.get("operation_id"),
         board=view["board"],
         talks=view["talks"],
         rooms=view["rooms"],
@@ -52,7 +55,9 @@ def serve(desk):
     @app.tool()
     def inspect_schedule() -> str:
         """Read a snapshot. Times are JST minutes after midnight. Check state before proposing."""
-        return json.dumps(public(desk.handle()), ensure_ascii=False)
+        return json.dumps(
+            public(desk.agent_view(desk.engine.inspect_agent())), ensure_ascii=False
+        )
 
     @app.tool()
     def plan_group(revision: int, keys: list[str], shift: int) -> str:

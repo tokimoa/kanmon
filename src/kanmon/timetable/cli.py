@@ -2,6 +2,7 @@
 
 import os
 from .agent import OpenAI
+from kanmon.core import operation
 from .policy import Policy
 import argparse
 import json
@@ -21,6 +22,8 @@ FILES = {
 
 def server(desk, port):
     class Handler(BaseHTTPRequestHandler):
+        server: ThreadingHTTPServer
+
         def log_message(self, *args):
             pass
 
@@ -54,6 +57,11 @@ def server(desk, port):
             if not post and self.path in FILES:
                 name, mime = FILES[self.path]
                 return self.send(200, (WEB / name).read_bytes(), mime)
+            if not post and self.path.startswith("/receipt/"):
+                try:
+                    return self.send(200, desk.engine.receipt(self.path.split("/")[-1]))
+                except sqlite3.Error:
+                    return self.send(503, {"outcome": "unknown"})
             if not post and self.path == "/revision":
                 try:
                     return self.send(200, desk.engine.last_change())
@@ -61,6 +69,7 @@ def server(desk, port):
                     return self.send(503, {})
             if self.path != "/desk":
                 return self.send(404, {})
+            identifier = self.headers.get("X-Operation-Id") or secrets.token_hex(16)
             try:
                 payload = None
                 if post:
@@ -74,14 +83,22 @@ def server(desk, port):
                     if not isinstance(payload, dict):
                         raise ValueError
                     json.dumps(payload, ensure_ascii=False).encode()
-                result = desk.handle(payload)
+                if post:
+                    with operation(identifier):
+                        result = desk.handle(payload)
+                else:
+                    result = desk.handle()
             except Invalid as exc:
-                return self.send(409, {"error": str(exc)})
+                return self.send(409, {"error": str(exc), "operation_id": identifier})
             except (ValueError, RecursionError):
                 return self.send(400, {"error": "入力を確認してください。"})
             except sqlite3.Error:
                 return self.send(
-                    503, {"error": "DBの状態を確認できません。履歴を確認してください。"}
+                    503,
+                    {
+                        "error": "結果不明。再送せず操作IDを照合してください。",
+                        "operation_id": identifier,
+                    },
                 )
             self.send(200, result)
 

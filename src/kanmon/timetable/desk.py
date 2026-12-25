@@ -16,7 +16,10 @@ def present(plan):
         return plan
     result = plan.copy()
     result["yaml"] = result.pop("document")
-    result.update(result.pop("details"))
+    details = result.pop("details", {})
+    for field in ("trace", "batch"):
+        if field in details:
+            result[field] = details[field]
     return result
 
 
@@ -53,6 +56,7 @@ class Desk:
             item["plan"] = present(item["plan"])
         return dict(
             token=result["token"],
+            operation_id=result["operation_id"],
             plan=present(result["plan"]),
             log=result["log"],
             board=result["snapshot"],
@@ -63,12 +67,29 @@ class Desk:
             policy=asdict(self.policy),
         )
 
+    def agent_view(self, result):
+        return dict(
+            revision=result["revision"],
+            board=result["snapshot"],
+            plan=present(result["plan"]),
+            rooms=rows(ROOMS),
+            talks=rows(TALKS),
+            policy=asdict(self.policy),
+            operation_id=result["operation_id"],
+        )
+
     def group(self, keys, shift, priority):
         def build(state, previous):
             changes, summary = search(slots(state), keys, shift, priority, self.policy)
             request = f"{len(keys)}枠を{abs(shift)}分" + ("遅らせる" if shift > 0 else "早める")
             options = {o["mode"]: o["yaml"] for o in summary["options"]}
-            return Draft(list(changes), dump(changes), request, options, dict(batch=summary))
+            return Draft(
+                list(changes),
+                dump(changes),
+                request,
+                options,
+                dict(batch=summary, intent=rows(parse(summary["requested"], list(changes)))),
+            )
 
         return build
 
@@ -86,7 +107,7 @@ class Desk:
                 return Draft(keys, fields["text"], "MCP · YAML")
         else:
             return self.engine.deny("draft", "agent", "入力項目を確認してください。")
-        return self.view(self.engine.submit(revision, build, event=event))
+        return self.agent_view(self.engine.submit(revision, build, event=event))
 
     def prepare(self, payload):
         text, key = payload["text"], payload["key"]
@@ -101,7 +122,7 @@ class Desk:
         board = slots(view["snapshot"])
         current = board
         active = previous and previous["state"] != "done"
-        if active:
+        if active and previous:
             if (
                 previous["scope"] != [key]
                 or previous["base"] != view["snapshot"]
@@ -109,14 +130,36 @@ class Desk:
             ):
                 raise Invalid("この案の対象は変更できません。")
             current = board | parse(previous["document"], [key])
+        limits = payload.get("limits", dict(allow_room=False, limit=30, flex=False))
+        if (
+            not isinstance(limits, dict)
+            or set(limits) != {"allow_room", "limit", "flex"}
+            or type(limits["allow_room"]) is not bool
+            or type(limits["flex"]) is not bool
+            or type(limits["limit"]) is not int
+            or limits["limit"] not in (0, 15, 30, 45, 60)
+        ):
+            raise Invalid("許可範囲を確認してください。")
         changes, trace = plan_move(
-            board, key, current, text, self.model if payload["online"] else None, self.policy
+            board,
+            key,
+            current,
+            text,
+            self.model if payload["online"] else None,
+            self.policy,
+            **limits,
         )
 
         def build(state, old):
             if state != view["snapshot"]:
                 raise Invalid("提案中に時間割が更新されました。")
-            return Draft([key], dump(changes), text, details=dict(trace=trace))
+            return Draft(
+                [key],
+                dump(changes),
+                text,
+                source=trace["source"],
+                details=dict(trace=trace, intent=rows(parse(trace["requested"], [key]))),
+            )
 
         return self.engine.revise if active else self.engine.propose, build
 
@@ -139,7 +182,14 @@ class Desk:
         if (
             not isinstance(action, str)
             or action not in FIELDS
-            or payload.keys() != FIELDS[action] | {"token", "action", "actor"}
+            or payload.keys()
+            != FIELDS[action]
+            | {"token", "action", "actor"}
+            | (
+                {"limits"}
+                if action == "assist" and payload.get("online") and "limits" in payload
+                else set()
+            )
         ):
             return self.engine.deny(action, actor, "入力項目を確認してください。")
         if actor != "planner" and not (actor == "lead" and action == "commit"):

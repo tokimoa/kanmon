@@ -22,7 +22,9 @@ def test_review_and_reopen(tmp_path, domain, draft):
     db = tmp_path / "work.sqlite"
     engine = Engine(db, domain())
     before = engine.inspect()
-    proposed = engine.submit(before["revision"], draft)
+    exposed = engine.submit(before["revision"], draft)
+    assert not {"token", "log"} & exposed.keys()
+    proposed = engine.inspect()
     assert proposed["plan"]["state"] == "review"
     assert proposed["snapshot"] == before["snapshot"]
     assert proposed["plan"]["owner"] == "agent"
@@ -60,7 +62,8 @@ def test_revised_version(tmp_path, domain, draft):
 @pytest.mark.parametrize("domain,draft", BOTH)
 def test_domain_mismatch(tmp_path, domain, draft):
     engine = Engine(tmp_path / "work", domain())
-    pending = engine.submit(0, draft)
+    engine.submit(0, draft)
+    pending = engine.inspect()
     with pytest.raises(Invalid):
         Engine(engine.path, Inventory() if domain is Timetable else Timetable())
     assert engine.inspect() == pending
@@ -82,7 +85,8 @@ def test_question_without_timetable(tmp_path):
     engine = Engine(tmp_path / "test", Inventory())
     small = transfer("hub", "store", 5)
     options = {"small": small.document, "large": STOCK.document}
-    view = engine.submit(0, Draft(small.scope, small.document, options=options))
+    engine.submit(0, Draft(small.scope, small.document, options=options))
+    view = engine.inspect()
     assert view["plan"]["state"] == "question" and view["plan"]["effect"] == {}
     with pytest.raises(Invalid):
         engine.answer(view["token"], "small", lambda *_: STOCK)
@@ -131,7 +135,8 @@ def test_side_effect_outside_scope(tmp_path):
 
 def test_upgrade_existing_question(tmp_path):
     d = Desk(tmp_path / "test")
-    waiting = d.submit(0, keys=["grid", "orbit"], shift=30, priority="ask")
+    d.submit(0, keys=["grid", "orbit"], shift=30, priority="ask")
+    waiting = d.handle()
     with d.transaction() as db:
         db.execute("DROP TABLE kanmon_domain")
         old = waiting["plan"].copy()

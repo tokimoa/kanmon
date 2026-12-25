@@ -12,6 +12,7 @@ def public(view):
     plan = view["plan"]
     return dict(
         revision=view["revision"],
+        operation_id=view["operation_id"],
         balances=view["snapshot"],
         capacity=CAPACITY,
         review_at=REVIEW,
@@ -33,7 +34,7 @@ def serve(engine):
     @app.tool()
     def inspect_inventory() -> str:
         """Read balances, limits, revision and the pending transfer."""
-        return json.dumps(public(engine.inspect()), ensure_ascii=False)
+        return json.dumps(public(engine.inspect_agent()), ensure_ascii=False)
 
     @app.tool()
     def propose_transfer(revision: int, source: str, target: str, units: int) -> str:
@@ -53,6 +54,7 @@ def run(argv):
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("show", help="現在の在庫、提案、版を確認")
     commands.add_parser("history", help="直近の操作を確認")
+    commands.add_parser("receipt", help="操作IDで結果を確認").add_argument("id")
     commands.add_parser("mcp", help="提案専用の stdio サーバーを起動")
     commands.add_parser("propose", help="例 倉庫から店舗へ12個").add_argument("text")
     edit = commands.add_parser("edit", help="編集済み JSON で再試行")
@@ -67,6 +69,9 @@ def run(argv):
             parser.error("先に show で作成してください。")
         engine = Engine(args.db, Inventory())
         match args.operation:
+            case "receipt":
+                print(json.dumps(engine.receipt(args.id)))
+                return
             case "mcp":
                 return serve(engine)
             case "propose":

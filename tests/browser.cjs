@@ -30,8 +30,18 @@ async function test() {
       );
     }
     await page.goto(base);
-    await wait("#try");
+    await wait("#assist");
     for (const w of [360, 390, 768, 960, 1440, 1280]) await shot("home" + w, w);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.locator("#jump").press("Enter");
+    assert(await page.locator("aside:focus").count());
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await click("#manual");
+    await page.locator("#query").fill("15分早めて");
+    await click("#auto");
+    await click("#manual");
+    assert.equal(await page.locator("#query").inputValue(), "15分早めて");
+    await page.locator("#query").fill("デザインシステムを30分遅らせて");
     await click("#rules");
     await click("#close");
     await click("#group");
@@ -42,10 +52,23 @@ async function test() {
     await page.reload();
     await wait('[data-answer="time"]');
     await shot("question-mobile", 390);
-    await click('[data-answer="time"]');
+    await click('[data-answer="room"]');
     await wait("#switch");
-    assert.match(await page.locator("#yaml").inputValue(), /room: A/);
+    assert.match(await page.locator("#yaml").inputValue(), /14:30/);
+    await wait("aside:focus");
     await shot("resumed");
+    await click("#switch");
+    await click("#apply");
+    assert.match(
+      await page.locator("dialog").innerText(),
+      /版 2[\s\S]*会場維持[\s\S]*15分早い/,
+    );
+    await shot("confirmation");
+    await click("#close");
+    await click("#cancel");
+    await click("#history");
+    assert.match(await page.locator("dialog").textContent(), /15分早い/);
+    await click("#close");
     await click("#cancel");
     await click("#dismiss");
     await wait("#auto");
@@ -66,7 +89,23 @@ async function test() {
         (await page.locator("#yaml").inputValue()).replace("14:45", "14:30"),
       );
     assert(await page.locator("#assist").isDisabled());
+    let resume;
+    const hold = new Promise((resolve) => {
+      resume = resolve;
+    });
+    await page.route(
+      "**/desk",
+      async (route) => {
+        await hold;
+        await route.continue();
+      },
+      { times: 1 },
+    );
     await click("#verify");
+    await wait("aside[inert]");
+    await page.keyboard.type("xyz");
+    assert.doesNotMatch(await page.locator("#yaml").inputValue(), /xyz/);
+    resume();
     await wait(".follow:not([open])");
     await click(".follow summary");
     await page.locator("#follow").fill("15分遅らせて");
@@ -90,8 +129,18 @@ async function test() {
     const initial = await yaml.inputValue();
     await yaml.fill(initial.replace("orbit", "ink"));
     await click("#verify");
-    await wait("[role=alert]");
+    await wait('#yaml[aria-invalid="true"]');
+    assert.match(await page.locator("#status").innerText(), /操作ID/);
     assert(await page.locator('[data-choice="0"]').isDisabled());
+    await page.locator("#import").setInputFiles({
+      name: "moves.yaml",
+      mimeType: "text/yaml",
+      buffer: Buffer.from(initial.replace("14:45", "14:30")),
+    });
+    await wait("#status .patch ins");
+    await shot("working");
+    await click("#revert");
+    assert.equal(await yaml.inputValue(), initial);
     await yaml.fill(initial.replace("14:45", "14:30"));
     await click("#verify");
     await wait("#switch");

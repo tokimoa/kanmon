@@ -30,7 +30,7 @@ def test_limits(stock, text, expected):
     assert proposal["snapshot"] == {"hub": 40, "store": 3}
     if expected == "blocked":
         with pytest.raises(Invalid):
-            stock.commit(proposal["token"], actor="lead")
+            stock.commit(stock.inspect()["token"], actor="lead")
         assert not proposal["plan"]["effect"]
 
 
@@ -47,14 +47,16 @@ def test_limits(stock, text, expected):
     ],
 )
 def test_edit_rejected(stock, doc):
-    pending = stock.submit(0, transfer("hub", "store", 12))
+    stock.submit(0, transfer("hub", "store", 12))
+    pending = stock.inspect()
     with pytest.raises(Invalid):
         stock.revise(pending["token"], doc)
     assert stock.inspect()["plan"] == pending["plan"]
 
 
 def test_partial_failure(stock):
-    pending = stock.submit(0, transfer("hub", "store", 12))
+    stock.submit(0, transfer("hub", "store", 12))
+    pending = stock.inspect()
     with stock.transaction() as db:
         db.execute(
             "CREATE TRIGGER fail BEFORE UPDATE ON balances WHEN OLD.bin='store' BEGIN SELECT RAISE(ABORT,'stop'); END"
@@ -68,7 +70,8 @@ def test_partial_failure(stock):
 
 
 def test_drift(stock):
-    pending = stock.submit(0, transfer("hub", "store", 12))
+    stock.submit(0, transfer("hub", "store", 12))
+    pending = stock.inspect()
     with stock.transaction() as db:
         db.execute("UPDATE balances SET units=39 WHERE bin='hub'")
     with pytest.raises(Invalid):

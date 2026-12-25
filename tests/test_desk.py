@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 from http.client import HTTPConnection
 from threading import Thread
 import pytest
@@ -234,11 +235,17 @@ def test_loopback(desk, host, origin, body, status):
                 body,
                 {
                     "Content-Type": "application/json",
+                    "X-Operation-Id": "a" * 32,
                     "Host": address if host else "invalid",
                     "Origin": "http://" + address if origin else "null",
                 },
             )
-            assert conn.getresponse().status == status
+            response = conn.getresponse()
+            assert response.status == status
+            if status == 409:
+                assert json.loads(response.read())["operation_id"] == "a" * 32
+                conn.request("GET", "/receipt/" + "a" * 32)
+                assert json.loads(conn.getresponse().read())["outcome"] == "denied"
             conn.close()
         finally:
             app.shutdown()

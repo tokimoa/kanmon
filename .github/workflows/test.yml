@@ -17,6 +17,10 @@ jobs:
           enable-cache: false
       - run: uv sync --locked --extra mcp --python ${{ matrix.python }}
       - run: uv run --offline --no-sync pytest -q
+      - name: Check API types
+        run: |
+          uvx mypy@2.5.0 --python-executable .venv/bin/python --strict src/kanmon/core examples
+          uvx mypy@2.5.0 --python-executable .venv/bin/python --check-untyped-defs src/kanmon
       - name: Run Chromium against the installed wheel
         if: matrix.python == '3.13'
         run: |
