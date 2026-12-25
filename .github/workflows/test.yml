@@ -15,7 +15,7 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           enable-cache: false
-      - run: uv sync --locked --python ${{ matrix.python }}
+      - run: uv sync --locked --extra mcp --python ${{ matrix.python }}
       - run: uv run --offline --no-sync pytest -q
       - name: Run Chromium against the installed wheel
         if: matrix.python == '3.13'

@@ -1,0 +1,7 @@
+{
+  "freeze": ["sky"],
+  "forbid_destinations": ["C"],
+  "review_room_change": true,
+  "review_at_count": 2,
+  "max_shift": 60
+}

@@ -5,6 +5,8 @@ import secrets
 import sqlite3
 from threading import Lock
 from .agent import plan_move
+from .policy import Policy
+from .batch import search
 from dataclasses import asdict
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -47,18 +49,18 @@ def dryrun_plan(db, board, changes):
         db.execute("RELEASE preview")
 
 
-def run_plan(db, plan, board, actor):
+def run_plan(db, plan, board, actor, policy=Policy()):
     if plan["state"] not in ("ready", "review"):
         raise Invalid("この案は反映できません。")
     if plan["base"] != rows(board):
         raise Invalid("時間割が変更されました。")
     changes = parse(plan["yaml"], list(plan["scope"]))
     validate_shape(board, changes)
-    issues, review = gate(board, changes)
+    issues, review = gate(board, changes, policy)
     if issues or review != plan["review"] or plan["effect"] != rows(changes):
         raise Invalid("条件が変わりました。再調整してください。")
     if review and (actor != "lead" or actor == plan["owner"]):
-        raise Invalid("告知済みの枠は運営責任者の承認が必要です。")
+        raise Invalid("運営責任者の承認が必要です。")
     if not review and actor != "planner":
         raise Invalid("調整担当が反映してください。")
     actual = write(db, changes)
@@ -71,9 +73,9 @@ def run_plan(db, plan, board, actor):
     )
 
 
-def propose(db, board, changes, text, sequence):
+def propose(db, board, changes, text, sequence, policy=Policy()):
     validate_shape(board, changes)
-    issues, review = gate(board, changes)
+    issues, review = gate(board, changes, policy)
     effect = {} if issues else dryrun_plan(db, board, changes)
     return dict(
         sequence=sequence,
@@ -84,9 +86,10 @@ def propose(db, board, changes, text, sequence):
         changes=rows(changes),
         yaml=dump(changes),
         review=review,
+        reasons=policy.reasons(board, changes),
         issues=issues,
         effect=effect,
-        choices=alternatives(board, changes) if issues else [],
+        choices=alternatives(board, changes, policy) if issues else [],
         state="blocked" if issues else ("review" if review else "ready"),
     )
 
@@ -99,7 +102,7 @@ def record(db, action, actor, outcome, plan, note=""):
 
 
 class Desk:
-    def __init__(self, path, model=None):
+    def __init__(self, path, model=None, policy=None):
         self.model = model
         self.planning = Lock()
         self.path = Path(path)
@@ -114,6 +117,19 @@ class Desk:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY, stamp TEXT DEFAULT CURRENT_TIMESTAMP, action TEXT, actor TEXT, outcome TEXT, proposal TEXT, note TEXT)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), rules TEXT NOT NULL)"
+            )
+            row = db.execute("SELECT rules FROM settings WHERE id=1").fetchone()
+            if row:
+                self.policy = Policy.parse(row[0])
+                if policy is not None and self.policy != policy:
+                    raise Invalid("別のルールには新しい領域が必要です。")
+            else:
+                if policy is not None and db.execute("SELECT 1 FROM desk").fetchone():
+                    raise Invalid("新しい領域を指定してください。")
+                self.policy = policy or Policy()
+                db.execute("INSERT INTO settings VALUES(1,?)", (encode(asdict(self.policy)),))
             if not db.execute("SELECT 1 FROM desk").fetchone():
                 db.executemany(
                     "INSERT INTO slots VALUES(?,?,?)",
@@ -149,6 +165,7 @@ class Desk:
             log=entries,
             availability=AVAILABILITY,
             online=self.model is not None,
+            policy=asdict(self.policy),
         )
 
     def prepare(self, payload):
@@ -179,7 +196,7 @@ class Desk:
                 raise Invalid("この案の対象は変更できません。")
             current = board | parse(previous["yaml"], [key])
         changes, trace = plan_move(
-            board, key, current, text, self.model if payload["online"] else None
+            board, key, current, text, self.model if payload["online"] else None, self.policy
         )
         return board, changes, trace
 
@@ -206,7 +223,19 @@ class Desk:
         finally:
             self.planning.release()
 
-    def apply(self, payload, prepared=None):
+    def submit(self, revision, **fields):
+        """Only proposal operations can enter via this capability."""
+        return self.apply(
+            dict(
+                fields,
+                actor="agent",
+                action="batch" if "keys" in fields else "draft",
+                revision=revision,
+            ),
+            external=True,
+        )
+
+    def apply(self, payload, prepared=None, *, external=False):
         error = None
         with self.transaction() as db:
             if payload is None:
@@ -217,31 +246,93 @@ class Desk:
             actor = payload.get("actor")
             db.execute("SAVEPOINT operation")
             try:
-                if not isinstance(actor, str) or actor not in ("planner", "lead"):
-                    raise Invalid("操作権限がありません。")
-                if not prepared and action not in ("suggest", "edit", "commit", "dismiss"):
-                    raise Invalid("不明な操作です。")
-                allowed = {"token", "actor", "action"}
-                if action == "suggest":
-                    allowed.add("key")
-                if action in ("suggest", "edit"):
-                    allowed.add("text")
-                if not prepared and payload.keys() - allowed:
-                    raise Invalid("余分な項目があります。")
-                if token != payload.get("token"):
-                    raise Invalid("別の操作で更新されました。再読み込みしてください。")
-                if action != "commit" and actor != "planner":
-                    raise Invalid("調整担当に戻ってください。")
+                if external:
+                    if actor != "agent" or action not in ("batch", "draft"):
+                        raise Invalid("提案のみ可能です。")
+                    revision = db.execute("SELECT COALESCE(MAX(id),0) FROM journal").fetchone()[0]
+                    if (
+                        type(payload.get("revision")) is not int
+                        or revision != payload["revision"]
+                    ):
+                        raise Invalid("時間割を再取得してください。")
+                else:
+                    if actor not in ("planner", "lead"):
+                        raise Invalid("操作権限がありません。")
+                    if (
+                        action not in ("suggest", "edit", "commit", "dismiss", "batch", "answer")
+                        and not prepared
+                    ):
+                        raise Invalid("不明な操作です。")
+                    if token != payload.get("token"):
+                        raise Invalid("別の操作で更新されました。再読み込みしてください。")
+                    if action != "commit" and actor != "planner":
+                        raise Invalid("調整担当に戻ってください。")
+                fields = {
+                    "suggest": {"key", "text"},
+                    "edit": {"text"},
+                    "batch": {"keys", "shift", "priority"},
+                    "answer": {"priority"},
+                    "draft": {"keys_yaml", "text"},
+                }
+                allowed = {"actor", "action", "revision" if external else "token"} | fields.get(
+                    action, set()
+                )
+                if not prepared and payload.keys() != allowed:
+                    raise Invalid("入力項目を確認してください。")
                 board = snapshot(db)
                 active = plan and plan["state"] != "done"
-                if action == "suggest" and active:
-                    raise Invalid("現在の案を取り下げてください。")
-                if action not in ("assist", "suggest") and not active:
+                if action in ("suggest", "batch", "draft") and active:
+                    raise Invalid("現在の案を先に完了してください。")
+                if action in ("commit", "dismiss", "edit", "answer") and not active:
                     raise Invalid("有効な調整案がありません。")
-                if action in ("commit", "edit") and plan["base"] != rows(board):
-                    raise Invalid("時間割が変わりました。再調整してください。")
-                if action == "commit":
-                    run_plan(db, plan, board, actor)
+                if active and action != "dismiss" and plan["base"] != rows(board):
+                    raise Invalid("時間割が変わりました。")
+                if active and plan["state"] == "question" and action not in ("answer", "dismiss"):
+                    raise Invalid("先に優先条件を選択してください。")
+                seq = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM journal").fetchone()[0]
+                if action in ("batch", "answer"):
+                    priority = payload["priority"]
+                    if action == "answer":
+                        if plan["state"] != "question" or priority not in ("time", "room"):
+                            raise Invalid("回答を確認してください。")
+                        keys = plan["batch"]["keys"]
+                        shift = plan["batch"]["shift"]
+                    else:
+                        keys, shift = payload["keys"], payload["shift"]
+                    changes, summary = search(board, keys, shift, priority, self.policy)
+                    if action == "answer":
+                        option = next(
+                            x for x in plan["batch"]["options"] if x["mode"] == priority
+                        )
+                        if dump(changes) != option["yaml"]:
+                            raise Invalid("候補が変更されました。")
+                    request = f"{len(keys)}枠を{abs(shift)}分" + (
+                        "遅らせる" if shift > 0 else "早める"
+                    )
+                    previous = plan
+                    plan = propose(db, board, changes, request, seq, self.policy)
+                    plan["batch"] = summary
+                    plan["owner"] = actor
+                    if action == "answer":
+                        plan["parent"] = previous["sequence"]
+                    if summary["options"]:
+                        plan["state"] = "question"
+                elif action == "draft":
+                    keys = payload["keys_yaml"]
+                    text = payload["text"]
+                    if (
+                        not isinstance(keys, list)
+                        or not 1 <= len(keys) <= 4
+                        or not all(isinstance(k, str) and k in TALKS for k in keys)
+                        or len(set(keys)) != len(keys)
+                        or not isinstance(text, str)
+                        or len(text) > 1024
+                    ):
+                        raise Invalid("対象と YAML を確認してください。")
+                    plan = propose(db, board, parse(text, keys), "MCP · YAML", seq, self.policy)
+                    plan["owner"] = "agent"
+                elif action == "commit":
+                    run_plan(db, plan, board, actor, self.policy)
                 elif action == "dismiss":
                     plan = None
                 else:
@@ -260,9 +351,8 @@ class Desk:
                     else:
                         changes = parse(text, plan["scope"])
                         text = plan["request"]
-                    seq = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM journal").fetchone()[0]
                     prior = plan["sequence"] if active else None
-                    plan = propose(db, board, changes, text, seq)
+                    plan = propose(db, board, changes, text, seq, self.policy)
                     if prior:
                         plan["parent"] = prior
                     if prepared:

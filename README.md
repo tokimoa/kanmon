@@ -12,13 +12,21 @@ Python 3.11 以上。実行時の依存は標準ライブラリのみです。�
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./kanmon-0.4.0a1-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./kanmon-0.4.0a2-py3-none-any.whl
 .venv/bin/kanmon demo
 ```
 
 Windows では実行ファイルの場所を `.venv\Scripts\python.exe` と `.venv\Scripts\kanmon.exe` に読み替えます。ターミナルに表示された URL をブラウザで開きます。停止は Ctrl+C。同じ場所で再起動すると前回の続きから、`kanmon demo --new` なら別の時間割で始まります。
 
 ソースを展開して試す場合は、プロジェクト直下で `uv sync --frozen`、続いて `uv run --offline --no-sync kanmon demo --new` を実行します。
+
+## 2枠をまとめて任せる
+
+「複数枠」で初期選択の「余白の設計」と「デザインシステム」を30分遅らせます。「迷ったら聞く」を選んで **組み合わせを探す** と、81通りのうち8通りが適合します。希望時刻を維持するなら Hall A の 14:45、会場を維持するなら Studio B の 14:30。回答すると、選んだ案を再検証して2枠をまとめて試行します。
+
+![MCP の提案に人が答える画面](docs/cooperation.png)
+
+[外部ルールの設定と MCP 接続](docs/cooperation.md) から同じ計画を外部エージェントにも依頼できます。通常のブラウザ版は MCP の追加インストール不要です。
 
 ## エージェントと調整する
 

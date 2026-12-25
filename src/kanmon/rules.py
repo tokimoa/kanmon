@@ -3,15 +3,19 @@
 from itertools import combinations
 from .venue import ROOMS, TALKS, AVAILABILITY, OPEN, CLOSE, STEP, Slot
 from .planning import clock
+from .policy import Policy
 
 
-def gate(board, changes):
+def gate(board, changes, policy=Policy()):
     final = board | changes
     issues = []
 
     def block(code, keys, message):
         issues.append(dict(code=code, keys=keys, message=message))
 
+    for key, pos in changes.items():
+        for reason in policy.violations(key, board[key], pos):
+            block("policy", [key], f"「{TALKS[key].title}」{reason}")
     for key, pos in final.items():
         talk = TALKS[key]
         room = ROOMS[pos.room]
@@ -47,10 +51,10 @@ def gate(board, changes):
             )
         if TALKS[a].speaker == TALKS[b].speaker:
             block("speaker", [a, b], f"{TALKS[a].speaker} の登壇が{overlap}分重複します。")
-    return issues, any(TALKS[k].announced for k in changes)
+    return issues, bool(policy.reasons(board, changes))
 
 
-def alternatives(board, changes):
+def alternatives(board, changes, policy=Policy()):
     """Prefer the requested time or the requested room. Never add another talk."""
     if len(changes) != 1:
         return []
@@ -60,7 +64,7 @@ def alternatives(board, changes):
     for room in ROOMS:
         for start in range(OPEN, CLOSE, STEP):
             slot = Slot(room, start)
-            if slot == board[key] or gate(board, {key: slot})[0]:
+            if slot == board[key] or gate(board, {key: slot}, policy)[0]:
                 continue
             options.append(slot)
     result = []
