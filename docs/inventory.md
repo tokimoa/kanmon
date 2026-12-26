@@ -2,6 +2,18 @@
 
 時間割の画面やモデル接続を使わず、CLI と MCP で同じ制御機構を試せます。架空の単一商品の拠点間移動です。倉庫 hub は40個、店舗 store は3個で始まります。倉庫の上限は80個、店舗は20個です。
 
+## 目標から数量を決める
+
+```sh
+kanmon inventory --db goal.sqlite --summary goal '店舗を8個まで補充、倉庫は35個以上残して' --maximum 4
+kanmon inventory --db goal.sqlite --summary answer accept --token TOKEN
+kanmon inventory --db goal.sqlite document
+```
+
+最初の出力にある token を TOKEN に入れてください。5個必要ですが許可は4個です。試行後の店舗は7個、目標まであと1個です。別の新規 DB で最初のコマンドに `--partial` を付けると確認を省けます。`--reserve 36` を加えると倉庫の下限は依頼と設定の厳しい方になります。目標達成済み、移動余力なし、意図が不明な場合は試行しません。既定出力は JSON です。document の intent は固定欄、transfer は編集欄です。
+
+goal、assist、replan は `--mlx-path` または `--openai-model` を指定できます。後者は環境変数 OPENAI_API_KEY を使い、外部送信と課金が生じ得ます。既知文法を優先し、文法外の依頼文と、goal では両拠点の現在数も送ります。例「今お店にある分にあと五つ追加。倉庫の残りは最低三十個で。」。モデルだけで解釈した候補は人が確認します。replan は移動数量を含む依頼を受け、上限と倉庫下限を継承します。
+
 ## 判断が必要なところだけ人に聞く
 
 新規の専用 DB で実行します。以下の TOKEN は毎回、直近の結果の token に置き換えます。
@@ -21,7 +33,7 @@ kanmon inventory --db stock.sqlite edit bounded.json --token TOKEN
 kanmon inventory --db stock.sqlite replan '倉庫から店舗へ3個' --token TOKEN
 ```
 
-経路や委任範囲は維持されます。手修正で6個は拒否します。追加依頼の質問を取り消すには `restore --token TOKEN` を使います。前案を新しい版として検証します。従来の transfer 単体の JSON も同じ上限で検査します。文書に権限はありません。
+経路を維持し、訂正が3個なら以後の上限も3個になります。手修正で4個には増やせません。追加依頼の質問を取り消すには `restore --token TOKEN` を使います。前案を新しい版として検証します。従来の transfer 単体の JSON も同じ上限で検査します。文書に権限はありません。
 
 Apple Silicon の専用環境では assist と replan に `--mlx-path /absolute/model-directory` を追加できます。モデルに渡すのは依頼文だけです。独立に読めた依頼と矛盾する解釈、経路違い、形式不備は拒否します。未知の言い換えからの候補は、減数許可があっても人の回答を待ちます。単独の Python 例は `python examples/bounded.py` です。[実モデルの検証環境](../evals/README.md)
 

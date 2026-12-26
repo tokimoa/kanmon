@@ -88,6 +88,57 @@ class Timetable:
             for k, r, t in db.execute("SELECT id,room,start FROM slots ORDER BY id")
         }
 
+    def public_snapshot(self, state):
+        return {k: dict(room=state[k]["room"], start=state[k]["start"]) for k in INITIAL}
+
+    def permit(self, state, previous, choice):
+        from .chain import permit_chain
+        from .planning import dump, clock
+        from kanmon.core import Draft
+
+        details = previous["details"]
+        if "chain" in details:
+            return permit_chain(state, previous, choice, self.policy)
+        contract = details["contract"]
+        k = previous["scope"][0]
+        dest = details.pop("permissions")[choice]
+        contract["delegation"]["allow_room"] = dest["room"] != state[k]["room"]
+        contract["delegation"]["required_room"] = dest["room"]
+        contract["delegation"]["minimum"] = contract["delegation"]["maximum"] = dest["start"]
+        contract["intent"]["answer"] = dest["room"] + " " + clock(dest["start"])
+        details["trace"].pop("permissions", None)
+        details["trace"]["contract"] = contract
+        details["candidates"] = {choice: dest}
+        return Draft(
+            [k],
+            dump({k: Slot(**dest)}),
+            previous["request"],
+            details=details,
+            grant=dict(contract=contract, reason="human_choice"),
+        )
+
+    def public_options(self, offered):
+        return [next(iter(o.values())) if len(o) == 1 else {"destinations": o} for o in offered]
+
+    def restore_draft(self, draft, current):
+        from dataclasses import replace
+        from copy import deepcopy
+        from .intent import inherit
+
+        contract = current["grant"].get("contract")
+        if not contract or "targets" in contract["constraints"]:
+            raise Invalid("固定条件が変わりました。")
+        details = draft.details
+        old = details.get("contract")
+        if not old:
+            old = deepcopy(contract)
+            details["contract"] = old
+        else:
+            inherit(old, contract)
+        if "trace" in details:
+            details["trace"]["contract"] = old
+        return replace(draft, grant={"contract": deepcopy(old)})
+
     def evaluate(self, state, scope, document):
         if not all(k in INITIAL for k in scope) or len(document) > 1024:
             raise Invalid("対象と YAML を確認してください。")
@@ -123,7 +174,7 @@ class Timetable:
         if not contract:
             return decision.choices, {}
         safe = []
-        for opt in decision.choices:
+        for opt in [] if "targets" in contract["constraints"] else decision.choices:
             try:
                 check_position(contract, Slot(opt["room"], opt["start"]))
                 safe.append(opt)

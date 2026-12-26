@@ -158,11 +158,12 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
         or fixed_time
         and when is not None
         and when != current.start
-        and "時間はそのまま" in query
+        and any(s in query for s in ("時間はそのまま", "時間固定", "時刻固定"))
     ):
         raise Invalid("指定先と固定条件が矛盾しています。移動先を確認してください。")
     if only_room and policy == "time":
         raise Invalid("会場の条件を一つ選んでください。")
+    same_room = policy == "room"
     if (
         unsupported
         or consult
@@ -176,7 +177,7 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
         Slot(target or current.room, current.start if when is None else when),
         basis,
         policy,
-        fixed_room or only_room or policy == "room",
+        fixed_room or only_room or same_room,
         fixed_time,
         consult,
         delta,
@@ -206,7 +207,7 @@ def suffix(contract: dict) -> str:
     for section in ("intent", "constraints", "delegation"):
         lines.append(f"{section}:")
         for key, value in sorted(contract[section].items()):
-            lines.append(f"  {key}: {json.dumps(value, ensure_ascii=False)}")
+            lines.append(f"  {key}: {json.dumps(value, ensure_ascii=False, sort_keys=True)}")
     return "\n".join(lines) + "\n"
 
 
@@ -235,10 +236,19 @@ def inherit(contract, prior):
     lo = max(old.get("minimum", 0), start - old["limit"])
     hi = min(old.get("maximum", 1440), start + old["limit"])
     if c["exact_start"]:
-        lo = hi = minutes(i["requested_start"])
+        exact = minutes(i["requested_start"])
+        lo, hi = max(lo, exact), min(hi, exact)
+    lo, hi = max(lo, d.get("minimum", 0)), min(hi, d.get("maximum", 1440))
+    if lo > hi:
+        raise Invalid("移動範囲が両立しません。")
     d.update(minimum=lo, maximum=hi)
     if c["keep_room"] or not old["allow_room"] or "required_room" in old:
-        d["required_room"] = old.get("required_room", i["requested_room"])
+        required = old.get("required_room", i["requested_room"])
+        if required != d.get("required_room", required) or (
+            not d["allow_room"] and d["from_room"] != required
+        ):
+            raise Invalid("同室条件が両立しません。")
+        d["required_room"] = required
         d["allow_room"] = False
         if d["search"] == "time":
             d["search"] = "ask"

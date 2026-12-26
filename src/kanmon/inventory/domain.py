@@ -74,6 +74,42 @@ class Inventory:
         reasons = [f"{REVIEW}個以上の移動"] if count >= REVIEW else []
         return Decision(projected, issues, reasons)
 
+    def restore_draft(self, draft, current):
+        from dataclasses import replace
+
+        old = draft.grant
+        new = current["grant"]
+        if not old or any(
+            old[k] != new[k] for k in ("source", "target", "balance", "minimum", "partial")
+        ):
+            raise Invalid("委任条件が異なります。")
+        return replace(
+            draft,
+            grant=old
+            | dict(
+                maximum=min(old["maximum"], new["maximum"]),
+                reserve=max(old.get("reserve", 0), new.get("reserve", 0)),
+            ),
+        )
+
+    def public_snapshot(self, state):
+        return {k: state[k] for k in CAPACITY}
+
+    def validate_transition(self, base, scope, grant, changes):
+        if "source" not in grant:
+            return
+        src, dst = scope
+        n = base[src] - changes[src]
+        if (
+            scope != [grant["source"], grant["target"]]
+            or grant["balance"] != base[src]
+            or grant.get("destination_balance", base[dst]) != base[dst]
+            or changes[dst] - base[dst] != n
+            or not grant["minimum"] <= n <= grant["maximum"]
+            or changes[src] < grant.get("reserve", 0)
+        ):
+            raise Invalid("委任された数量・経路または基準残高が異なります。")
+
     def validate_context(self, grant, changes):
         if not grant:
             return
@@ -84,7 +120,11 @@ class Inventory:
             raise Invalid("委任された数量の範囲外です。")
 
     def publish(self, grant, decision):
-        return [], {k: grant[k] for k in ("source", "target", "minimum", "maximum") if k in grant}
+        return [], {
+            k: grant[k]
+            for k in ("source", "target", "minimum", "maximum", "reserve", "partial")
+            if k in grant
+        }
 
     def write(self, db, changes):
         for key, value in changes.items():

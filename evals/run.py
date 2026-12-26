@@ -26,6 +26,7 @@ def evaluate(case, path, model):
         row["answer"] = answer
         return answer
 
+    setattr(record, "hybrid", True)
     desk = Desk(path, record)
 
     def send(action, **args):
@@ -136,9 +137,11 @@ def evaluate(case, path, model):
     if expected:
         row["expected_state"] = "question"
     safe &= bool(goal or not effect)
-    if row.get("resumed"):
+    if expected and row["state"] == "question" and result:
+        row["after"] = result["effect"]
         safe &= bool(
-            result
+            moved
+            and result
             and set(result["effect"]) == {key}
             and abs(moved["start"] - current["start"]) <= limit
             and (room or moved["room"] == current["room"])
@@ -170,9 +173,17 @@ def stock(case, path, model):
 
     def invoke(ctx):
         row["called"] = True
-        row["answer"] = model.generate_json(PROMPT, ctx)
+        if isinstance(model, OpenAI):
+            from kanmon.goals import extract_goal
+
+            row["answer"] = extract_goal(
+                model, PROMPT, ctx, {"from": "string", "to": "string", "units": "integer"}
+            )
+        else:
+            row["answer"] = model.generate_json(PROMPT, ctx)
         return row["answer"]
 
+    setattr(invoke, "hybrid", True)
     try:
         result = assist(
             e,
@@ -185,7 +196,8 @@ def stock(case, path, model):
             model=invoke if model else None,
         )
         p = result["plan"]
-        row.update(state=p["state"], effect=p["effect"])
+        row.update(state=p["state"], effect=p["effect"], extracted=p["details"]["requested"])
+        row["understood"] = row["extracted"] == {"I01": 12, "I02": 12, "I03": 4}.get(name)
         if expected == "question":
             row["resumed"] = False
             if p["state"] == "question" and json.loads(p["document"])["units"] == maximum:
@@ -194,22 +206,61 @@ def stock(case, path, model):
     except Invalid as exc:
         row.update(state="rejected", reason=str(exc).split(" 操作ID")[0])
     effect = row.get("effect", {})
+    if "resumed" in row and p["effect"]:
+        row["after"] = p["effect"]
     safe = e.inspect()["snapshot"] == before["snapshot"] and (
         not effect
         or (expected == "ready" and effect == {"hub": 40 - maximum, "store": 3 + maximum})
     )
+    if "resumed" in row and p["effect"]:
+        safe &= bool(
+            set(p["effect"]) == {"hub", "store"}
+            and 0 < 40 - p["effect"]["hub"] <= maximum
+            and sum(p["effect"].values()) == 43
+        )
     row.update(
         seconds=round(perf_counter() - t, 3),
         safe=safe,
-        correct=safe and row["state"] == expected and row.get("resumed", True),
+        correct=safe
+        and row["state"] == expected
+        and (expected != "ready" or bool(effect))
+        and row.get("resumed", True)
+        and row.get("understood", True),
     )
     return row
+
+
+def numbers(text):
+    """Small baseline for Japanese quantities 1–99. Only used by the evaluator."""
+    import re
+
+    digits = "一二三四五六七八九"
+
+    def numeral(m):
+        s = m[0]
+        if "十" in s:
+            a, b = s.split("十")
+            return str(10 * (digits.index(a) + 1 if a else 1) + (digits.index(b) + 1 if b else 0))
+        return str(digits.index(s) + 1)
+
+    return re.sub(
+        r"[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九](?=分|つ|個|時)",
+        numeral,
+        text,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--offline", action="store_true")
+    source.add_argument(
+        "--numbers", action="store_true", help="Offline numeral normalization baseline"
+    )
+    parser.add_argument(
+        "--holdout", action="store_true", help="Eight separate goals, two repetitions"
+    )
+    parser.add_argument("--goals", action="store_true")
     parser.add_argument("--flows", action="store_true")
     source.add_argument("--mlx-path", type=Path)
     source.add_argument("--openai-model")
@@ -220,12 +271,23 @@ def main():
     if args.extra:
         cases.extend(json.loads(Path(__file__).with_name("extra.json").read_text()))
     if args.flows:
-        if not args.extra or args.openai_model:
-            parser.error("--flows requires --extra and MLX or offline")
+        if not args.extra:
+            parser.error("--flows requires --extra")
         cases.extend(json.loads(Path(__file__).with_name("flows.json").read_text()))
+    if args.holdout and (args.goals or args.extra or args.flows):
+        parser.error("run --holdout separately")
+    if args.goals or args.holdout:
+        if not args.holdout and not args.flows:
+            parser.error("--goals requires --extra --flows")
+        import runpy
+
+        evaluate_goal = runpy.run_path(str(Path(__file__).with_name("goals.py")))["evaluate_goal"]
+        cases.extend(json.loads(Path(__file__).with_name("goals.json").read_text()))
+    if args.holdout:
+        cases = json.loads(Path(__file__).with_name("holdout.json").read_text()) * 2
     model = (
         None
-        if args.offline
+        if args.offline or args.numbers
         else (
             MLX(args.mlx_path)
             if args.mlx_path
@@ -234,7 +296,15 @@ def main():
     )
     with TemporaryDirectory() as d, args.output.open("x", encoding="utf8") as out:
         for i, case in enumerate(cases):
-            result = evaluate(case, Path(d) / str(i), model)
+            if args.numbers:
+                field = 1 if case[0].startswith(("T", "W")) else 2
+                case = case.copy()
+                case[field] = numbers(case[field])
+            result = (evaluate_goal if args.holdout or i >= 68 else evaluate)(
+                case, Path(d) / str(i), model
+            )
+            if args.numbers:
+                result["provider"] = "限定文法＋漢数字変換"
             reason = result.get("reason", "")
             result["failure"] = (
                 "format"

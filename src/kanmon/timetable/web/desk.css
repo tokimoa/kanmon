@@ -1265,3 +1265,34 @@ dialog details {
   width: 100%;
   justify-content: center;
 }
+.steps {
+  margin: 12px 0;
+  border-left: 2px solid #b6d9cf;
+  padding-left: 12px;
+}
+.steps > div {
+  display: flex;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 8px 0;
+}
+.steps b {
+  text-align: center;
+  min-width: 20px;
+  height: 20px;
+  background: #e5f5ee;
+  color: #076053;
+  border-radius: 50%;
+}
+.steps small,
+.answer span {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.modes button {
+  padding-inline: 2px;
+  white-space: nowrap;
+  font-size: 12px;
+}

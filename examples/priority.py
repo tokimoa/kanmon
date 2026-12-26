@@ -18,6 +18,9 @@ class Tickets:
     def snapshot(self, db: Session) -> State:
         return dict(db.execute("SELECT id, priority FROM tickets"))
 
+    def public_snapshot(self, state: State) -> State:
+        return {"bug-7": state["bug-7"]}
+
     def evaluate(self, state: State, scope: list[str], document: str) -> Decision:
         if len(scope) != 1 or scope[0] not in state:
             raise Invalid("チケットを1件選んでください。")

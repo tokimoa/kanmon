@@ -5,9 +5,18 @@ import json
 from pathlib import Path
 
 from kanmon.core import Engine, Invalid
-from .planning import assist, replan, PROMPT
+from .planning import replenish, assist, replan, PROMPT
 from kanmon.local_model import LocalModel
 from .domain import unique, Inventory, request, transfer, CAPACITY, REVIEW
+
+
+def intent(plan):
+    data = plan.get("details", {}).copy()
+    if "proposed" in data:
+        data["proposed"] = json.loads(plan["document"])["units"]
+    if "target" in data:
+        data["remaining"] = data["target"] - plan["changes"]["store"]
+    return data
 
 
 def envelope(plan):
@@ -16,6 +25,7 @@ def envelope(plan):
         request=plan["request"],
         delegation=plan.get("summary", {}),
         transfer=json.loads(plan["document"]),
+        intent=intent(plan),
     )
 
 
@@ -45,7 +55,7 @@ def public(view):
             "limits": plan.get("summary", {}),
             "options": list(plan.get("options", {})),
             "answer": plan.get("selection"),
-            "intent": plan.get("details", {}),
+            "intent": intent(plan),
             **{
                 k: plan[k]
                 for k in ("sequence", "state", "issues", "effect", "reasons", "document")
@@ -78,10 +88,28 @@ def serve(engine):
     app.run(transport="stdio")
 
 
+def load_provider(parser, args):
+    import os
+    from kanmon.remote import RemoteModel
+
+    provider: object = None
+    if args.openai_model:
+        if not os.environ.get("OPENAI_API_KEY"):
+            parser.error("OPENAI_API_KEY を設定してください。")
+        provider = RemoteModel(args.openai_model, os.environ["OPENAI_API_KEY"])
+    elif args.mlx_path:
+        try:
+            provider = LocalModel(args.mlx_path)
+        except Exception:
+            parser.error("MLX モデルを読み込めません。")
+    return provider
+
+
 def run(argv):
     parser = argparse.ArgumentParser(
         prog="kanmon inventory", description="在庫移動のローカルデモ"
     )
+    parser.add_argument("--summary", action="store_true", help="日本語で結果と次の操作を表示")
     parser.add_argument("--db", type=Path, default=Path(".kanmon-demo/inventory.sqlite"))
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("show", help="現在の在庫、提案、版を確認")
@@ -91,15 +119,24 @@ def run(argv):
     commands.add_parser("propose", help="例 倉庫から店舗へ12個").add_argument("text")
     auto = commands.add_parser("assist", help="数量を委任して試行")
     auto.add_argument("text")
-    auto.add_argument("--mlx-path", type=Path, help="ローカル MLX モデルのディレクトリ")
     auto.add_argument("--source", choices=CAPACITY, required=True)
     auto.add_argument("--target", choices=CAPACITY, required=True)
     auto.add_argument("--maximum", type=int, required=True)
     auto.add_argument("--minimum", type=int, default=1)
     auto.add_argument("--partial", action="store_true", help="範囲内の減数を許可")
+    goal = commands.add_parser("goal", help="店舗の目標と倉庫の下限から補充を計画")
+    goal.add_argument("text")
+    goal.add_argument("--maximum", type=int, required=True)
+    goal.add_argument("--reserve", type=int, default=0)
+    goal.add_argument("--partial", action="store_true")
     again = commands.add_parser("replan", help="現在の委任条件内で再計画")
     again.add_argument("text")
-    again.add_argument("--mlx-path", type=Path)
+    for sub in (goal, auto, again):
+        models = sub.add_mutually_exclusive_group()
+        models.add_argument("--mlx-path", type=Path)
+        models.add_argument(
+            "--openai-model", help="文法外の依頼を外部に送信。goal は両拠点の残高も含む"
+        )
     restore = commands.add_parser("restore", help="直前の案から新しい版を作成")
     commands.add_parser("document", help="委任情報付きの編集用 JSON を表示")
     answer = commands.add_parser("answer", help="提案数量で試行")
@@ -132,17 +169,35 @@ def run(argv):
                 result = engine.propose(
                     engine.inspect()["token"], lambda state, previous: request(args.text)
                 )
+            case "goal":
+                provider = load_provider(parser, args)
+                result = replenish(
+                    engine,
+                    engine.inspect()["token"],
+                    args.text,
+                    maximum=args.maximum,
+                    reserve=args.reserve,
+                    partial=args.partial,
+                    model=provider,
+                )
             case "assist" | "replan":
                 model = None
-                if args.mlx_path:
-                    try:
-                        local = LocalModel(args.mlx_path)
-                    except Exception:
-                        parser.error("MLX モデルの読み込みに失敗しました。")
+                client = load_provider(parser, args)
+                if client:
 
                     def invoke(ctx):
-                        return local.generate_json(PROMPT, ctx)
+                        if isinstance(client, LocalModel):
+                            return client.generate_json(PROMPT, ctx)
+                        from kanmon.goals import extract_goal
 
+                        return extract_goal(
+                            client,
+                            PROMPT,
+                            ctx,
+                            {"from": "string", "to": "string", "units": "integer"},
+                        )
+
+                    setattr(invoke, "hybrid", True)
                     model = invoke
                 if args.operation == "replan":
                     result = replan(engine, args.token, args.text, model=model)
@@ -188,4 +243,33 @@ def run(argv):
                 result = engine.inspect()
     except (Invalid, OSError, UnicodeError) as exc:
         parser.error(str(exc))
+    if args.summary and result["plan"]:
+        p = result["plan"]
+        details = p["details"]
+        print(f"版 {p['sequence']} · {p['state']}  {p['request']}")
+        if "requested" in details:
+            print(
+                f"希望 {details['requested']}個 · 上限 {p['grant']['maximum']}個 · 倉庫に残す量 {p['grant'].get('reserve', 0)}個"
+            )
+            for step in details.get("attempts", []):
+                print(f"照合 {step['step']}  " + ("・".join(step["reasons"]) or "条件内"))
+        print(f"提案 {json.loads(p['document'])['units']}個")
+        for k in p["scope"]:
+            print(f"{k}  {p['base'][k]} → {p['changes'][k]}")
+        if "target" in details:
+            print(f"目標まであと {details['target'] - p['changes']['store']}個")
+        if p["state"] == "question":
+            print("この数量で試行しますか？  answer accept --token " + result["token"])
+        else:
+            print(
+                {
+                    "review": "責任者の確認待ち",
+                    "ready": "試行済み・未確定",
+                    "blocked": "変更不可",
+                    "done": "確定済み",
+                }[p["state"]]
+                + "  token "
+                + result["token"]
+            )
+        return
     print(json.dumps(dict(public(result), token=result["token"]), ensure_ascii=False, indent=2))

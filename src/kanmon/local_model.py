@@ -14,6 +14,8 @@ def unique(items):
 class LocalModel:
     """Explicitly loaded local weights. No downloads or remote tokenizer code."""
 
+    hybrid = True
+
     def __init__(self, path):
         import os
 
@@ -51,6 +53,10 @@ class LocalModel:
             max_tokens=192,
             verbose=False,
         )
+        if "gpt-oss" in self.name.lower():
+            marker = "<|channel|>final<|message|>"
+            if marker in output:
+                output = output.split(marker)[-1].removesuffix("<|return|>")
         try:
             return json.loads(output, object_pairs_hook=unique)
         except ValueError:

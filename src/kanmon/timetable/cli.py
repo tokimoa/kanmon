@@ -151,6 +151,8 @@ def main():
         if not secret:
             parser.error("OPENAI_API_KEY is required")
         model = OpenAI(args.openai_model, secret)
+    if model is not None:
+        model.hybrid = True
     root = args.root / ".kanmon-demo" / "kite"
     root.mkdir(parents=True, exist_ok=True)
     current = root / "current"

@@ -10,6 +10,14 @@ if TYPE_CHECKING:
 State = dict[str, Any]
 
 
+class Snapshot(dict[str, Any]):
+    """Host-only provenance, never part of the JSON business state."""
+
+    def __init__(self, state: State, binding: str):
+        super().__init__(state)
+        self.binding = binding
+
+
 class Invalid(ValueError):
     """A rejected request. Messages should be safe to put in the journal."""
 
@@ -23,6 +31,7 @@ class Draft:
     details: State = field(default_factory=dict)
     source: str = ""
     grant: State | None = None
+    binding: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +104,7 @@ class Plan(TypedDict):
     details: State
     grant: NotRequired[State]
     guarded: NotRequired[bool]
+    transition_guarded: NotRequired[bool]
     summary: NotRequired[State]
     parent: NotRequired[int]
     actual: NotRequired[State]

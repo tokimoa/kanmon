@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import secrets
+from hashlib import sha256
 import sqlite3
 from typing import Callable, Any, NoReturn
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ import re
 from .storage import connect, restricted, rehearsal
 from .contracts import (
     Domain,
+    Snapshot,
     Draft,
     Invalid,
     State,
@@ -43,7 +45,7 @@ def operation(identifier: str) -> Iterator[None]:
         _request.reset(marker)
 
 
-def agent_view(view: View) -> AgentView:
+def agent_view(view: View, domain: Domain) -> AgentView:
     plan = view["plan"]
     safe = (
         AgentPlan(
@@ -62,7 +64,9 @@ def agent_view(view: View) -> AgentView:
     )
     return AgentView(
         revision=view["revision"],
-        snapshot=view["snapshot"],
+        snapshot=getattr(domain, "public_snapshot", lambda state: {})(
+            deepcopy(dict(view["snapshot"]))
+        ),
         plan=safe,
         operation_id=view["operation_id"],
     )
@@ -115,8 +119,15 @@ def dryrun_plan(domain: Domain, path: Path, base: State, changes: State) -> Stat
         return verified_write(domain, copy, base, changes)
 
 
-def validate_context(domain: Domain, details: State, decision: Decision) -> None:
+def validate_context(
+    domain: Domain, details: State, decision: Decision, base: State, scope: list[str]
+) -> None:
     """Optional adapter invariant, checked before both rehearsal and execution."""
+    validate_transition = getattr(domain, "validate_transition", None)
+    if validate_transition:
+        validate_transition(
+            deepcopy(base), scope.copy(), deepcopy(details), deepcopy(decision.changes)
+        )
     validate = getattr(domain, "validate_context", None)
     if validate is not None:
         validate(deepcopy(details), deepcopy(decision.changes))
@@ -131,7 +142,7 @@ def propose(
     guarded = callable(getattr(domain, "validate_context", None))
     if draft.grant is not None and not guarded:
         raise Invalid("委任条件の検証が未設定です。")
-    validate_context(domain, grant, decision)
+    validate_context(domain, grant, decision, base, draft.scope)
     verify = getattr(domain, "verify_display", None)
     if verify:
         verify(deepcopy(grant), deepcopy(draft.details))
@@ -145,11 +156,15 @@ def propose(
         raise Invalid("回答候補を確認してください。")
     if draft.options:
         summary = summary | {"waiting": "human", "option_count": len(draft.options)}
+        offered = []
         for option in draft.options.values():
             candidate = check(domain, base, draft.scope, option)
-            validate_context(domain, grant, candidate)
+            validate_context(domain, grant, candidate, base, draft.scope)
             if candidate.issues:
                 raise Invalid("回答候補に問題があります。")
+            offered.append(candidate.changes)
+        project = getattr(domain, "public_options", None)
+        choices = project(deepcopy(offered)) if project else []
         state = "question"
     elif decision.issues:
         state = "blocked"
@@ -174,6 +189,7 @@ def propose(
         summary=summary,
         grant=grant,
         guarded=guarded,
+        transition_guarded=callable(getattr(domain, "validate_transition", None)),
         options=draft.options,
         details=draft.details,
         state=state,
@@ -187,7 +203,7 @@ def run_plan(domain: Domain, db: DB, base: State, plan: Plan, actor: str, subjec
 
     if plan.get("guarded") and not callable(getattr(domain, "validate_context", None)):
         raise Invalid("委任条件の検証が未設定です。")
-    validate_context(domain, plan.get("grant", plan["details"]), result)
+    validate_context(domain, plan.get("grant", plan["details"]), result, base, plan["scope"])
     if "grant" in plan:
         verify = getattr(domain, "verify_display", None)
         if verify:
@@ -326,6 +342,9 @@ class Engine:
                 db.rollback()
                 raise
 
+    def _binding(self, token: str) -> str:
+        return sha256(encode([str(self.path.resolve()), token]).encode()).hexdigest()
+
     def _view(self, db: DB, op: str | None = None) -> View:
         token, raw = db.execute("SELECT token,proposal FROM desk").fetchone()
         log = [
@@ -352,14 +371,14 @@ class Engine:
             operation_id=op,
             token=token,
             plan=plan,
-            snapshot=read(self.domain, db),
+            snapshot=Snapshot(read(self.domain, db), self._binding(token)),
             log=log,
             revision=log[0]["id"] if log else 0,
         )
 
     def inspect_agent(self) -> AgentView:
         with self.transaction(readonly=True) as db:
-            return agent_view(self._view(db))
+            return agent_view(self._view(db), self.domain)
 
     def inspect(self) -> View:
         if self.principal and self.principal.role == "agent":
@@ -441,7 +460,9 @@ class Engine:
 
     def submit(self, revision: int, draft: Draft | Builder, *, event: str = "draft") -> AgentView:
         """Agent capability: create a proposal only. Never update an active one."""
-        return agent_view(self._operate("new", "agent", revision, draft, event=event))
+        return agent_view(
+            self._operate("new", "agent", revision, draft, event=event), self.domain
+        )
 
     def revise(self, token: str, document: str | Builder, *, event: str = "edit") -> View:
         def build(base: State, previous: Plan | None) -> Draft:
@@ -463,6 +484,10 @@ class Engine:
     ) -> View:
         """Host planner explicitly replaces the grant. Normal revisions never do."""
         return self._operate("redelegate", "planner", token, draft, event=event)
+
+    def permit(self, token: str, choice: str) -> View:
+        """Only a host planner can grant one saved exception, never arbitrary fields."""
+        return self._operate("permit", "planner", token, choice=choice)
 
     def restore(self, token: str) -> View:
         return self._operate("restore", "planner", token)
@@ -499,6 +524,13 @@ class Engine:
             raise Invalid("元データが変更されました。")
         if plan and active and plan.get("guarded") and "grant" not in plan:
             raise Invalid("委任条件がありません。再提案してください。")
+        if (
+            active
+            and plan
+            and plan.get("transition_guarded")
+            and not callable(getattr(self.domain, "validate_transition", None))
+        ):
+            raise Invalid("変更前後の検証が未設定です。")
         if action == "commit":
             assert plan is not None
             if not plan.get("authors"):
@@ -524,6 +556,22 @@ class Engine:
                 details=restored["details"],
                 grant=restored.get("grant") if restored.get("guarded") else None,
             )
+            if plan.get("grant") != restored.get("grant"):
+                combine = getattr(self.domain, "restore_draft", None)
+                if not combine:
+                    raise Invalid("委任条件が異なるため復帰できません。")
+                draft = combine(draft, deepcopy(plan))
+        elif action == "permit":
+            assert plan is not None
+            permit = getattr(self.domain, "permit", None)
+            if (
+                not permit
+                or plan["state"] != "blocked"
+                or not isinstance(choice, str)
+                or choice not in plan["details"].get("permissions", {})
+            ):
+                raise Invalid("追加許可の対象を確認してください。")
+            draft = permit(deepcopy(base), deepcopy(plan), choice)
         elif action == "answer":
             assert plan is not None
             if (
@@ -541,7 +589,11 @@ class Engine:
             draft = draft(deepcopy(base), deepcopy(plan) if active else None)
         if not isinstance(draft, Draft):
             raise Invalid("提案の形式を確認してください。")
-        if plan and active and draft.scope != plan["scope"]:
+        if draft.binding is not None:
+            token = db.execute("SELECT token FROM desk").fetchone()[0]
+            if draft.binding != self._binding(token):
+                raise Invalid("計画元の領域または版が異なります。")
+        if plan and active and action != "permit" and draft.scope != plan["scope"]:
             raise Invalid("対象は変更できません。")
         if action == "answer" and draft.document != selected:
             raise Invalid("候補が変更されました。")
@@ -550,7 +602,7 @@ class Engine:
                 getattr(self.domain, "validate_context", None)
             ):
                 raise Invalid("委任条件の検証が未設定です。")
-            if action == "redelegate":
+            if action in ("redelegate", "permit"):
                 if draft.grant is None:
                     raise Invalid("新しい委任条件が必要です。")
             elif action != "restore" and callable(getattr(self.domain, "validate_context", None)):
@@ -571,7 +623,7 @@ class Engine:
             result["initial_request"] = plan.get("initial_request", plan["request"])
             if action != "redelegate":
                 result["source"] = plan.get("source", plan["owner"])
-            if event != "assist" and action != "redelegate":
+            if event != "assist" and action not in ("redelegate", "permit"):
                 result["intent"] = plan.get("intent", plan["changes"])
             result["parent"] = plan["sequence"]
             result["previous"] = plan["document"]
@@ -586,6 +638,7 @@ class Engine:
             ):
                 result["selection"] = plan["selection"]
         if restored:
+            result["source"] = restored.get("source", restored["owner"])
             result["intent"] = restored.get("intent", restored["changes"])
             if "selection" in restored:
                 result["selection"] = restored["selection"]

@@ -67,6 +67,7 @@ def serve(desk):
         fixed_rooms: list[str] | None = None,
         exact_times: list[str] | None = None,
         tolerance: int = 15,
+        per_target: dict[str, int] | None = None,
     ) -> str:
         """Save a proposal for 2-4 talks, shifting by +/-15, 30 or 45 minutes.
         Allow alternate rooms and up to 15 minutes deviation in the same direction.
@@ -77,7 +78,10 @@ def serve(desk):
             shift=shift,
             priority="ask",
             constraints=dict(
-                fixed_rooms=fixed_rooms or [], exact_times=exact_times or [], tolerance=tolerance
+                fixed_rooms=fixed_rooms or [],
+                exact_times=exact_times or [],
+                tolerance=tolerance,
+                per_target=per_target or {},
             ),
         )
 

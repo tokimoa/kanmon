@@ -12,9 +12,15 @@ def check_group(contract, changes):
         raise Invalid("委任された対象が異なります。")
     for k, s in changes.items():
         goal = c["targets"][k]
+        if "windows" in c:
+            lo, hi = c["windows"][k]
+            if not lo <= s.start <= hi or s.room != goal["room"]:
+                raise Invalid("枠別の委任条件を超えています。")
+            continue
         if (
             (s.start - goal["start"] + d["shift"]) * d["shift"] <= 0
-            or abs(s.start - goal["start"]) > d["tolerance"]
+            or abs(s.start - goal["start"])
+            > min(d["tolerance"], c.get("per_target", {}).get(k, 15))
             or (k in c["fixed_rooms"] and s.room != goal["room"])
             or (k in c["exact_times"] and s.start != goal["start"])
         ):
@@ -34,12 +40,17 @@ def search(board, keys, shift, priority, policy, constraints=None):
         raise Invalid("2〜4枠と移動幅、優先条件を指定してください。")
     wanted = {k: Slot(board[k].room, board[k].start + shift) for k in keys}
     validate_shape(board, wanted)
-    rules: dict = {"fixed_rooms": [], "exact_times": [], "tolerance": 15}
+    rules: dict = {"fixed_rooms": [], "exact_times": [], "tolerance": 15, "per_target": {}}
     if constraints is not None:
         if not isinstance(constraints, dict) or not constraints.keys() <= rules.keys():
             raise Invalid("固定条件を確認してください。")
         rules.update(constraints)
     tol = rules.pop("tolerance")
+    individual = rules.pop("per_target")
+    if not isinstance(individual, dict) or any(
+        k not in keys or type(v) is not int or v not in (0, 15) for k, v in individual.items()
+    ):
+        raise Invalid("枠別の許容幅を確認してください。")
     if (
         type(tol) is not int
         or tol not in (0, 15)
@@ -54,7 +65,9 @@ def search(board, keys, shift, priority, policy, constraints=None):
     contract = dict(
         intent=dict(priority=priority),
         constraints=dict(
-            **rules, targets={k: dict(room=s.room, start=s.start) for k, s in wanted.items()}
+            **rules,
+            per_target=individual,
+            targets={k: dict(room=s.room, start=s.start) for k, s in wanted.items()},
         ),
         delegation=dict(shift=shift, tolerance=tol),
     )
@@ -67,7 +80,7 @@ def search(board, keys, shift, priority, policy, constraints=None):
                 for r in ROOMS
                 for d in (0, -STEP, STEP)
                 if (shift + d) * shift > 0
-                and abs(d) <= tol
+                and abs(d) <= min(tol, individual.get(key, tol))
                 and (not d or key not in rules["exact_times"])
                 and (r == target.room or key not in rules["fixed_rooms"])
             ]

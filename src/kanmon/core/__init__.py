@@ -16,6 +16,7 @@ from .contracts import (
     Role,
     Status,
 )
+from .planning import SearchResult, search
 from .storage import Session
 from .engine import Engine, operation
 
@@ -37,4 +38,6 @@ __all__ = [
     "Role",
     "Status",
     "Session",
+    "SearchResult",
+    "search",
 ]

@@ -242,7 +242,9 @@ def test_inventory_correction(tmp_path):
     assert waiting["plan"]["state"] == "question" and not waiting["plan"]["effect"]
     restored = e.restore(waiting["token"])
     v = replan(e, restored["token"], "倉庫から店舗へ3個")
-    assert v["plan"]["effect"]["store"] == 6 and v["plan"]["grant"] == a["plan"]["grant"]
+    assert v["plan"]["effect"]["store"] == 6 and v["plan"]["grant"] == a["plan"]["grant"] | {
+        "maximum": 3
+    }
     obj = envelope(v["plan"])
     obj["transfer"]["units"] = 2
     assert json.loads(edited(v["plan"], json.dumps(obj)))["units"] == 2

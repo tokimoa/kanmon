@@ -1,6 +1,6 @@
 [project]
 name = "kanmon"
-version = "0.4.0rc3"
+version = "0.4.0rc4"
 description = "Local-first proposal review and transactional rehearsals for human-agent workflows"
 authors = [{name = "tokimoa"}]
 license = {text = "Apache-2.0"}

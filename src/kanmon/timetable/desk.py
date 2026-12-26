@@ -5,6 +5,7 @@ from copy import deepcopy
 from threading import Lock
 
 from kanmon.core import Draft, Engine, Invalid
+from .chain import interpret_goal, plan_chain
 from .agent import plan_move, provider
 from .intent import suffix, preflight, extract
 from .domain import Timetable, rows, slots
@@ -20,7 +21,16 @@ def present(plan):
     result["yaml"] = result.pop("document")
     details = result.pop("details", {})
     result.pop("grant", None)
-    for field in ("trace", "batch", "manual", "changed_from", "renewed"):
+    for field in (
+        "chain",
+        "permissions",
+        "trace",
+        "batch",
+        "manual",
+        "changed_from",
+        "changed_version",
+        "renewed",
+    ):
         if field in details:
             result[field] = details[field]
     if "contract" in details:
@@ -51,9 +61,14 @@ def edit_document(state, previous, text, details_policy):
     why = []
     info = contract["intent"]
     if previous.get("selection") or details.get("changed_from"):
-        details["changed_from"] = details.get("changed_from", previous["changes"])
+        details["changed_from"] = (
+            previous["changes"] if previous.get("selection") else details["changed_from"]
+        )
+        if previous.get("selection"):
+            details["changed_version"] = previous["sequence"]
         why.append("前回の回答から変更")
-    if "batch" not in details:
+    details.pop("permissions", None)
+    if "batch" not in details and "chain" not in details:
         delta = abs(changes[scope[0]].start - minutes(info["requested_start"]))
         if contract["delegation"]["search"] == "room" and delta > 30:
             why.append(f"希望から{delta}分離れ、自動探索の前後30分を超えます")
@@ -78,6 +93,8 @@ def edit_document(state, previous, text, details_policy):
 
 
 FIELDS = {
+    "permit": {"choice"},
+    "chain": {"key", "text", "online", "allowed", "limit"},
     "restore": set(),
     "commit": set(),
     "dismiss": set(),
@@ -194,6 +211,42 @@ class Desk:
             ):
                 raise Invalid("この案の対象は変更できません。")
             current = board | parse(previous["document"], [key])
+        if payload["action"] == "chain":
+            if (
+                active
+                or type(payload["allowed"]) is not int
+                or payload["allowed"] not in (0, 15, 30)
+                or type(payload["limit"]) is not int
+                or payload["limit"] not in (15, 30, 45, 60)
+            ):
+                raise Invalid("新しい案と枠別の上限を確認してください。")
+            start, requested, unverified = interpret_goal(
+                board, key, text, self.model if payload["online"] else None
+            )
+
+            def build_chain(state, old):
+                if state != view["snapshot"]:
+                    raise Invalid("時間割が更新されました。")
+                proposal = plan_chain(
+                    state,
+                    key,
+                    text,
+                    start,
+                    requested,
+                    payload["allowed"],
+                    payload["limit"],
+                    self.policy,
+                    unverified,
+                )
+                if unverified:
+                    from dataclasses import replace
+
+                    return replace(proposal, source=provider(self.model))
+                return proposal
+
+            return self.engine.propose, build_chain
+        if active and previous and "chain" in previous["details"]:
+            raise Invalid("新しい案で依頼してください。")
         explicit = "limits" in payload
         limits = payload.get("limits", dict(allow_room=False, limit=30, flex=False))
         if (
@@ -221,14 +274,19 @@ class Desk:
             if previous and active and not payload.get("renew")
             else None
         )
+        use_model = payload["online"] and not (
+            (payload.get("auto") or getattr(self.model, "hybrid", False) is True)
+            and extract(preflight(text, key), board[key], current[key]) is not None
+        )
         changes, trace = plan_move(
             board,
             key,
             current,
             text,
-            self.model if payload["online"] else None,
+            self.model if use_model else None,
             self.policy,
             prior=prior,
+            recover=payload.get("auto", False),
             **limits,
         )
 
@@ -250,6 +308,7 @@ class Desk:
                 ),
                 options=trace["options"],
                 details=dict(
+                    permissions=trace.get("permissions", {}),
                     renewed=payload.get("renew", False),
                     trace=trace,
                     intent=rows(parse(trace["requested"], [key])),
@@ -294,13 +353,15 @@ class Desk:
             | (
                 payload.keys()
                 & (
-                    {"limits", "renew"}
+                    {"limits", "renew", "auto"}
                     if action == "assist"
                     else {"constraints"}
                     if action == "batch"
                     else set()
                 )
             )
+            or "auto" in payload
+            and type(payload["auto"]) is not bool
             or "renew" in payload
             and type(payload["renew"]) is not bool
         ):
@@ -315,6 +376,8 @@ class Desk:
             return self.engine.deny(action, actor, "依頼は1〜1024文字、編集は1〜4096文字です。")
         if action == "commit":
             result = self.engine.commit(token, actor=actor)
+        elif action == "permit":
+            result = self.engine.permit(token, payload["choice"])
         elif action == "restore":
             result = self.engine.restore(token)
         elif action == "dismiss":
@@ -323,7 +386,7 @@ class Desk:
             result = self.engine.revise(
                 token, lambda base, old: edit_document(base, old, text, self.policy)
             )
-        elif action == "assist":
+        elif action in ("assist", "chain"):
             result = self.assist(payload)
         elif action == "batch":
             result = self.engine.propose(
@@ -342,7 +405,9 @@ class Desk:
                 details = previous["details"]
                 name = payload["priority"]
                 doc = previous["options"][name]
-                if "batch" in details:
+                if "chain" in details:
+                    details["contract"]["intent"]["answer"] = name
+                elif "batch" in details:
                     details["batch"]["priority"] = name
                     details["batch"]["options"] = []
                     if "contract" in details:
