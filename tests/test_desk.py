@@ -250,3 +250,38 @@ def test_loopback(desk, host, origin, body, status):
         finally:
             app.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("action", ["retime", "rerank"])
+def test_concurrent_chain_revision(desk, action):
+    ranked = action == "rerank"
+    view = send(
+        desk,
+        "chain",
+        key="orbit",
+        text="15:00開始にして、必要なら後続2枠を順に30分、15分まで遅らせて",
+        online=False,
+        limit=45,
+        allowed=30 if ranked else 0,
+        third=15 if ranked else 0,
+        earlier=30 if ranked else 0,
+    )
+    bad = {"metric": "other"} if ranked else {"start": "17:00"}
+    with pytest.raises(Invalid):
+        send(desk, action, **bad)
+    fields = {"metric": "moves"} if ranked else {"start": "14:30"}
+    payload = dict(action=action, actor="planner", token=view["token"], **fields)
+
+    def revise(_):
+        try:
+            return desk.handle(payload)["plan"]["effect"]
+        except Invalid:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(revise, range(2)))
+    assert results.count(None) == 1
+    assert {"orbit": {"start": 870, "room": "B"}} in results
+    with pytest.raises(Invalid):
+        desk.handle(payload)
+    assert desk.handle()["board"] == view["board"]

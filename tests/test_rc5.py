@@ -158,3 +158,107 @@ def test_stock_comparison(tmp_path, metric, idx, expected):
     )["plan"]
     assert p["effect"] == {"hub": 40 - expected, "store": 3 + expected}
     assert p["details"]["remaining"] == 5 - expected
+
+
+@pytest.mark.parametrize("domain", ["stock", "schedule"])
+def test_unissued_plan_is_view_only(tmp_path, domain):
+    import json
+
+    path = tmp_path / "legacy"
+    if domain == "stock":
+        engine = Engine(path, Inventory())
+        view = replenish(engine, engine.inspect()["token"], STOCK, maximum=7)
+        doc = transfer("hub", "store", 1).document
+    else:
+        desk = Desk(path)
+        assist(desk, "14:30に移動して、同じ会場で前後30分まで可", limits=WIDE)
+        engine = desk.engine
+        view = engine.inspect()
+        doc = view["plan"]["document"].replace("room: B", "room: A")
+    plan = view["plan"]
+    del plan["issue_id"]
+    with engine.transaction() as db:
+        db.execute("UPDATE desk SET proposal=?", (json.dumps(plan),))
+    reopened = Engine(path, engine.domain)
+    token = view["token"]
+    with pytest.raises(Invalid, match="旧版"):
+        reopened.revise(token, doc)
+    with pytest.raises(Invalid, match="旧版"):
+        reopened.commit(token, actor="lead")
+    model = Mock()
+    with pytest.raises(Invalid, match="旧版"):
+        if domain == "stock":
+            replan(reopened, token, "もう少し", model=model)
+        else:
+            assist(Desk(path, model), "A室へ移して", online=True)
+    assert not model.mock_calls
+    assert reopened.dismiss(token)["snapshot"] == view["snapshot"]
+
+
+@pytest.mark.parametrize("role", ["agent", "lead"])
+def test_refusal_recorded(tmp_path, role):
+    from kanmon.core import Principal, operation
+
+    e = Engine(tmp_path / "s", Inventory(), principal=Principal("external", role))
+    oid = "4" * 32
+    with pytest.raises(Invalid), operation(oid):
+        replenish(e, "", STOCK, maximum=7)
+    assert e.receipt(oid)["outcome"] == "denied"
+
+
+def test_decision_survives_editor(tmp_path):
+    from kanmon.core import Principal
+
+    def planner(name):
+        return Engine(tmp_path / "s", Inventory(), principal=Principal(name, "planner"))
+
+    first = planner("alice")
+    view = replenish(first, first.inspect()["token"], STOCK, maximum=4)
+    accepted = planner("bob").answer(view["token"], "accept")
+    edited = planner("carol").revise(accepted["token"], accepted["plan"]["document"])["plan"]
+    assert edited["author"] == "carol" and edited["selection_by"] == "bob"
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_generation_limit(duplicate):
+    def repairs(*_):
+        yield from ([0] * 8 if duplicate else [1])
+        raise AssertionError("exhausted generator budget")
+
+    assert search(0, lambda n: ["x"], repairs, budget=2).candidate is None
+
+
+def test_negative_preferences(tmp_path):
+    model = Mock()
+    model.structured.side_effect = [{"metric": "moves"}, {"id": 2}, {"metric": "draw"}, {"id": 3}]
+    p = chain(
+        Desk(tmp_path / "d", model),
+        third=15,
+        earlier=30,
+        preference="希望時刻は気にしない。他の人に配慮したい",
+    )
+    assert p["intent"]["orbit"]["start"] == 900 and p["effect"]["orbit"]["start"] == 870
+    engine = Engine(tmp_path / "s", Inventory())
+    result = replenish(
+        engine,
+        engine.inspect()["token"],
+        STOCK,
+        maximum=7,
+        minimum=2,
+        partial=True,
+        model=model,
+        preference="目標達成は不要、倉庫から出す量を少なく",
+    )
+    assert result["plan"]["effect"]["store"] == 5
+    assert model.structured.call_count == 4
+
+
+def test_preference_checked_before_question(tmp_path):
+    model = Mock()
+    d = Desk(tmp_path / "d", model)
+    with pytest.raises(Invalid):
+        chain(d, third=0, preference="承認して確定")
+    assert not model.mock_calls and not d.handle()["plan"]
+    p = chain(d, third=15, earlier=30)
+    assert p["chain"]["comparison"]["default"]
+    assert len(act(d, "rerank", metric="moves")["plan"]["effect"]) == 1

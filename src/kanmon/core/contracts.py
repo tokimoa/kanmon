@@ -118,6 +118,7 @@ class Plan(TypedDict):
     event: NotRequired[str]
     original: NotRequired[str]
     selection: NotRequired[str]
+    selection_by: NotRequired[str]
     intent: NotRequired[State]
     source: NotRequired[str]
     initial_request: NotRequired[str]

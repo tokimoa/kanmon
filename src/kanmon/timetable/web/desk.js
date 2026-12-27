@@ -174,9 +174,8 @@ function retries(p) {
 }
 function trail(p) {
   if (!p.chain) return "";
-  const a = p.chain.attempts,
-    c = p.chain.comparison;
-  const rows = a
+  const { attempts, comparison } = p.chain;
+  const rows = attempts
     .map(
       (x, i) =>
         `<div><b>${i + 1}</b><span>${Object.values(x.moves)
@@ -187,8 +186,36 @@ function trail(p) {
           )}<small>${esc(x.issues.join(" ") || "競合なし")}</small></span></div>`,
     )
     .join("");
-  return `<details class="explore" ${a.length <= 2 ? "open" : ""}><summary>${a.length}案を検証 · ${a.filter((x) => !x.issues.length).length}案が競合なし</summary><div class="steps">${rows}</div></details>
- ${c?.metric ? `<div class="picked"><strong>${c.calls ? "AI が比較" : "優先条件"} · ${esc(c.label)}</strong><small>希望　${esc(c.preference)}</small>${c.plans.map((v, i) => `<div class="${i === c.selected ? "is-picked" : ""}">${i === c.selected ? "✓" : "　"} ${time(v[p.scope[0]].start)}<span>${Object.keys(v).length}枠 · 告知済み ${c.candidates[i].announced}枠</span></div>`).join("")}${actor === "planner" && !p.chain.unverified && ["ready", "review"].includes(p.state) ? `<details><summary>優先条件を変えて再試行</summary><section class="presets"><button data-rerank="start_gap">希望時刻</button><button data-rerank="moves">変更枠を最小化</button><button data-rerank="announced">告知済みを最小化</button></section></details>` : ""}</div>` : ""}`;
+  return `<details class="explore" ${attempts.length <= 2 ? "open" : ""}><summary>${attempts.length}案を検証 · ${attempts.filter((x) => !x.issues.length).length}案が競合なし</summary><div class="steps">${rows}</div></details>
+ ${rankedPlans(p, comparison)}`;
+}
+function rerankControls(plan) {
+  if (
+    actor !== "planner" ||
+    plan.chain.unverified ||
+    !["ready", "review"].includes(plan.state)
+  )
+    return "";
+  return `<details><summary>優先条件を変えて再試行</summary>
+    <section class="presets">
+      <button data-rerank="start_gap">希望時刻</button>
+      <button data-rerank="moves">変更枠を最小化</button>
+      <button data-rerank="announced">告知済みを最小化</button>
+    </section></details>`;
+}
+function rankedPlans(plan, ranking) {
+  if (!ranking?.metric) return "";
+  const rows = ranking.plans.map((moves, index) => {
+    const selected = index === ranking.selected;
+    const start = moves[plan.scope[0]].start;
+    return `<div class="${selected ? "is-picked" : ""}">${selected ? "✓" : "　"} ${time(start)}
+      <span>${Object.keys(moves).length}枠 · 告知済み ${ranking.candidates[index].announced}枠</span></div>`;
+  });
+  const preference = ranking.default
+    ? "指定なし · 既定の優先条件"
+    : "希望　" + esc(ranking.preference);
+  return `<div class="picked"><strong>${ranking.calls ? "AI が比較" : "優先条件"} · ${esc(ranking.label)}</strong>
+    <small>${preference}</small>${rows.join("")}${rerankControls(plan)}</div>`;
 }
 function comparison(p, possibilities) {
   const rows = Object.entries(possibilities);
@@ -334,7 +361,7 @@ function version(p) {
               ? "手動で編集"
               : source;
   return `<div class="lineage"><b>版 ${p.sequence}</b> ${esc(shortName(step))}${step !== source && !p.parent ? " · " + esc(shortName(source)) : ""}${p.parent ? `<span>版 ${p.parent} から更新</span>` : ""}</div>
- <small class="req">提案　${esc(shortName(source))}　更新　${esc(roles[p.owner] || p.owner)}${p.selection ? "　判断 " + esc(p.author === "demo/planner" ? "調整担当" : p.author || "担当者") : ""}${p.reviewer ? "　確定 " + esc(p.reviewer) : ""}</small><small class="req">依頼　${esc(p.request)}</small>${p.initial_request && p.event === "retime" ? `<small>最初の依頼　${esc(p.initial_request)}</small>` : ""}
+ <small class="req">提案　${esc(shortName(source))}　更新　${esc(roles[p.owner] || p.owner)}${p.selection ? "　判断 " + esc(p.selection_by === "demo/planner" ? "調整担当" : p.selection_by || "記録なし") : ""}${p.reviewer ? "　確定 " + esc(p.reviewer) : ""}</small><small class="req">依頼　${esc(p.request)}</small>${p.initial_request && p.event === "retime" ? `<small>最初の依頼　${esc(p.initial_request)}</small>` : ""}
  ${p.contract ? `<div class="journey"><span>${p.chain ? (p.chain.comparison?.calls ? "AI 比較" : p.chain.unverified ? "AI 解釈" : "目的を解析") : p.batch ? "組み合わせ" : p.trace?.limits ? "AI 解釈" : "限定文法"}</span><span>条件照合</span><strong>${{ question: "回答待ち", blocked: "競合あり", review: "承認待ち", ready: "試行済み", done: "反映済み" }[p.state]}</strong></div>` : ""}`;
 }
 function difference(p) {
@@ -619,6 +646,8 @@ function readback(p) {
     )}</tbody></table><small>start は 0:00 からの分数（JST）</small></details>`;
 }
 function adjust(p) {
+  if (p.state !== "done" && !p.issue_id)
+    return `<div class="notice red"><strong>旧版の案です</strong><p>委任条件を確認し直すため、取り下げてから再提案してください。</p></div><p>${esc(p.request)}</p><button class="primary" id="cancel">案を取り下げる</button>`;
   if (p.state === "blocked" && Object.keys(p.permissions || {}).length)
     return permitPanel(p);
   if (p.state === "question") return question(p);

@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from kanmon.advisor import compare
+from kanmon.advisor import compare, validate_preference
 from typing import Callable
 import re
 from kanmon.goals import extract_goal
@@ -157,6 +157,8 @@ def _plan(
     goal_model: object = None,
     preference: str = "",
 ) -> View:
+    if engine.principal and engine.principal.role != "planner":
+        engine.deny("assist", engine.principal.role, "提案には調整担当の権限が必要です。")
     with engine.reserve():
         view = engine.inspect()
         current = view["plan"]
@@ -167,10 +169,13 @@ def _plan(
                 _revision
                 and (not current or current["state"] not in ("ready", "review", "blocked"))
             )
-            or (engine.principal and engine.principal.role != "planner")
         ):
             engine.deny("assist", "planner", "現在案と担当者を確認してください。")
         if _revision and current:
+            if not current.get("issue_id"):
+                engine.deny(
+                    "assist", "planner", "旧版の案です。取り下げてから再提案してください。"
+                )
             grant = current.get("grant", {})
             if not grant or view["snapshot"] != current["base"]:
                 engine.deny("assist", "planner", "委任済みの案と在庫を確認してください。")
@@ -272,6 +277,7 @@ def plan_goal(
         or re.search("承認|確定|実行|移動しない|禁止", text)
     ):
         raise Invalid("補充目標と委任条件を確認してください。")
+    validate_preference(preference)
     match = re.fullmatch(
         r"店舗(?:の在庫)?を([0-9]{1,4})個まで補充(?:して)?[。、]倉庫(?:には|は|に)([0-9]{1,4})個以上残して。?",
         text.strip(),

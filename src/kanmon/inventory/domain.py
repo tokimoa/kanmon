@@ -97,7 +97,6 @@ class Inventory:
         )
 
     def public_plan(self, plan):
-        # This demo's operation documents and post-images contain public data only.
         return {
             key: plan[key]
             for key in ("scope", "document", "effect", "issues", "choices", "summary", "reasons")

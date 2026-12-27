@@ -38,10 +38,13 @@ def search(
         if not reasons:
             return item
         if remaining > 1:
-            for option in replan(item, reasons.copy()):
-                generated += 1
-                if generated > budget * 4 or len(seen) >= budget:
+            options = iter(replan(item, reasons.copy()))
+            while generated < budget * 4 and len(seen) < budget:
+                try:
+                    option = next(options)
+                except StopIteration:
                     break
+                generated += 1
                 if option in seen:
                     continue
                 found = visit(option, budget - len(seen))

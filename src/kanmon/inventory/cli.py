@@ -259,6 +259,12 @@ def run(argv):
         p = result["plan"]
         details = p["details"]
         print(f"版 {p['sequence']} · {p['state']}  {p['request']}")
+        if p["state"] != "done" and not p.get("issue_id"):
+            print(
+                "旧版の案です。取り下げてから再提案してください。 dismiss --token "
+                + result["token"]
+            )
+            return
         if "requested" in details:
             src = "倉庫" if p["grant"]["source"] == "hub" else "店舗"
             if "target" in details:

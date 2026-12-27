@@ -525,6 +525,8 @@ class Engine:
             raise Invalid("有効な案がありません。")
         if action == "dismiss":
             return None
+        if active and plan and not plan.get("issue_id"):
+            raise Invalid("旧版の案です。取り下げてから再提案してください。")
         base = read(self.domain, db)
         if action != "new" and plan is None:
             raise Invalid("案がありません。")
@@ -555,6 +557,8 @@ class Engine:
                 raise Invalid("復帰できる前案がありません。")
             restored = json.loads(row[0])
             assert restored is not None
+            if not restored.get("issue_id"):
+                raise Invalid("旧版の案には復帰できません。")
             if encode(restored["base"]) != encode(base):
                 raise Invalid("元データが変更されました。")
             draft = Draft(
@@ -662,13 +666,18 @@ class Engine:
                 and result["changes"] == plan["changes"]
             ):
                 result["selection"] = plan["selection"]
+                if "selection_by" in plan:
+                    result["selection_by"] = plan["selection_by"]
         if restored:
             result["source"] = restored.get("source", restored["owner"])
             result["intent"] = restored.get("intent", restored["changes"])
             if "selection" in restored:
                 result["selection"] = restored["selection"]
+                if "selection_by" in restored:
+                    result["selection_by"] = restored["selection_by"]
         if choice:
             result["selection"] = choice
+            result["selection_by"] = subject
         return result
 
     def _operate(

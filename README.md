@@ -19,7 +19,7 @@
 
 ![Qwen 9B が許可内の3案を比較](docs/ai.png)
 
-上の画面は「後の登壇者への影響を極力小さくしたい」と頼み、Qwen が許可済みの3案から変更が1枠の案を選んだ例です。定型文はモデルなしで動きます。モデルでしか読めなかった条件は、人が差分を確認してから試行します。
+上の画面は「後の登壇者への影響を極力小さくしたい」と頼み、Qwen が許可済みの3案から変更が1枠の案を選んだ例です。定型文はモデルなしで動きます。モデルでしか読めなかった主目的は、人が差分を確認してから試行します。
 
 ## 手元で動かす
 
@@ -34,6 +34,10 @@ python3 -m venv .venv
 Windows では実行ファイルの場所を `.venv\Scripts\python.exe` と `.venv\Scripts\kanmon.exe` に読み替えます。ターミナルに表示された URL をブラウザで開きます。停止は Ctrl+C。同じ場所で再起動すると前回の続きから、`kanmon demo --new` なら別の時間割で始まります。
 
 ソースを展開して試す場合は、プロジェクト直下で `uv sync --frozen`、続いて `uv run --offline --no-sync kanmon demo --new` を実行します。
+
+## 旧版からの更新
+
+rc4 以前の未確定案には発行識別子がありません。閲覧して依頼を控え、取り下げてから再提案してください。在庫では `dismiss --token TOKEN` を使います。確定済みの業務データと履歴は残ります。
 
 ## 最初の90秒で自動調整を試す
 
@@ -54,13 +58,13 @@ Windows では実行ファイルの場所を `.venv\Scripts\python.exe` と `.ve
 店舗には3個あります。目標まで5個必要で、上限が4個なら、4個だけ補充するか人に確認します。
 
 ```sh
-kanmon inventory --db goal.sqlite --summary goal '店舗を8個まで補充、倉庫は35個以上残して' --maximum 4
+.venv/bin/kanmon inventory --db goal.sqlite --summary goal '店舗を8個まで補充、倉庫は35個以上残して' --maximum 4
 ```
 
 数量を直接指定する場合も同じエンジンを使います。
 
 ```sh
-kanmon inventory --db stock.sqlite assist '倉庫から店舗へ12個' --source hub --target store --maximum 5
+.venv/bin/kanmon inventory --db stock.sqlite assist '倉庫から店舗へ12個' --source hub --target store --maximum 5
 ```
 
 5個まで許可すると、12個から減らしてよいかを尋ねます。新規 DB で同じコマンドに `--partial` を足すと、5個まで自動で試行します。[JSON を直して再計画する](docs/inventory.md) · [実行できる Python 例](examples/bounded.py)

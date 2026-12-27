@@ -110,6 +110,7 @@ async function test() {
     await click("#planGoal");
     await wait(".is-picked");
     assert.match(await page.inputValue("#yaml"), /14:30/);
+    assert.match(await page.innerText(".deviation"), /30分早い/);
     await shot("ranked");
     await shot("ranked-mobile", 360);
     await click(".picked summary");

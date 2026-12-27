@@ -91,7 +91,7 @@ uv run --offline --no-sync pytest -q
 
 ## 開発版からの移行
 
-時間割固有の Python モジュールは `kanmon.timetable.*` に移動しました。例として `kanmon.desk.Desk` は `kanmon.timetable.desk.Desk` になります。時間割の CLI と MCP のツール名は維持しています。旧デモの DB は初回起動で識別子と現在の案の保存形式を更新します。旧版と同時に開かず、停止後にコピーで確認してください。
+時間割固有の Python モジュールは `kanmon.timetable.*` に移動しました。例として `kanmon.desk.Desk` は `kanmon.timetable.desk.Desk` になります。時間割の CLI と MCP のツール名は維持しています。旧デモの DB は初回起動で識別子と現在の案の保存形式を更新します。旧版と同時に開かず、停止後にコピーで確認してください。発行識別子のない未確定案は閲覧・取り下げに限ります。委任を再確認して新しく提案してください。
 
 ## 操作文書に追加の制約を持たせる
 

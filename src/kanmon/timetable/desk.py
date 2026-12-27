@@ -4,6 +4,7 @@ from dataclasses import asdict
 from copy import deepcopy
 from threading import Lock
 
+from kanmon.advisor import validate_preference
 from kanmon.core import Draft, Engine, Invalid
 from .chain import interpret_goal, plan_chain
 from .agent import plan_move, provider
@@ -218,6 +219,8 @@ class Desk:
         current = board
         active = previous and previous["state"] != "done"
         if active and previous:
+            if not previous.get("issue_id"):
+                raise Invalid("旧版の案です。取り下げてから再提案してください。")
             if (
                 previous["scope"] != [key]
                 or previous["base"] != view["snapshot"]
@@ -243,19 +246,18 @@ class Desk:
                 ):
                     raise Invalid("枠別の上限を確認してください。")
             pref = payload.get("preference", "")
-            if not isinstance(pref, str) or len(pref) > 180:
-                raise Invalid("比較条件を確認してください。")
+            validate_preference(pref)
             start, requested, unverified, third_request = interpret_goal(board, key, text, client)
             proposal = plan_chain(
                 view["snapshot"],
                 key,
                 text,
-                start,
-                requested,
-                payload["allowed"],
-                payload["limit"],
-                self.policy,
-                unverified,
+                start=start,
+                requested=requested,
+                allowed=payload["allowed"],
+                primary_limit=payload["limit"],
+                policy=self.policy,
+                unverified=unverified,
                 third_request=third_request,
                 third=payload.get("third", 0),
                 earlier=payload.get("earlier", 0),
@@ -424,20 +426,20 @@ class Desk:
                     or not chain.get("comparison", {}).get("metric")
                 ):
                     raise Invalid("現在の比較から優先条件を選んでください。")
-                c = old["grant"]["contract"]
-                i, d = c["intent"], c["delegation"]
+                contract = old["grant"]["contract"]
+                intent, delegation = contract["intent"], contract["delegation"]
                 draft = plan_chain(
                     state,
-                    i["target"],
+                    intent["target"],
                     old["request"],
-                    minutes(i["requested_start"]),
-                    i["next_limit"],
-                    d["next_limit"],
-                    d["primary_limit"],
-                    self.policy,
-                    third_request=i["third_limit"],
-                    third=d["third_limit"],
-                    earlier=d["earlier"],
+                    start=minutes(intent["requested_start"]),
+                    requested=intent["next_limit"],
+                    allowed=delegation["next_limit"],
+                    primary_limit=delegation["primary_limit"],
+                    policy=self.policy,
+                    third_request=intent["third_limit"],
+                    third=delegation["third_limit"],
+                    earlier=delegation["earlier"],
                     preference=COSTS[metric],
                 )
                 if (
@@ -445,31 +447,31 @@ class Desk:
                     != chain["comparison"]["plans"]
                 ):
                     raise Invalid("候補が変わりました。新しい案を作成してください。")
-                draft.details["chain"]["previous_preference"] = i["preference"]
+                draft.details["chain"]["previous_preference"] = intent["preference"]
                 return draft
 
             result = self.engine.redelegate(token, rerank, event="rerank")
         elif action == "retime":
 
             def retry(state, old):
-                new = payload["start"]
+                new_start = payload["start"]
                 if (
                     not old
                     or old["state"] != "blocked"
-                    or new not in old["details"].get("chain", {}).get("alternatives", [])
+                    or new_start not in old["details"].get("chain", {}).get("alternatives", [])
                 ):
                     raise Invalid("表示中の候補から選んでください。")
-                k = old["scope"][0]
-                cap = old["grant"]["contract"]["delegation"]["primary_limit"]
+                target_key = old["scope"][0]
+                primary_limit = old["grant"]["contract"]["delegation"]["primary_limit"]
                 return plan_chain(
                     state,
-                    k,
-                    f"同室でこの枠のみ {new} 開始に変更",
-                    minutes(new),
-                    0,
-                    0,
-                    cap,
-                    self.policy,
+                    target_key,
+                    f"同室でこの枠のみ {new_start} 開始に変更",
+                    start=minutes(new_start),
+                    requested=0,
+                    allowed=0,
+                    primary_limit=primary_limit,
+                    policy=self.policy,
                 )
 
             result = self.engine.redelegate(token, retry, event="retime")
