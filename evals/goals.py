@@ -58,7 +58,7 @@ def evaluate_goal(case, path, model):
                     key="orbit",
                     text=text,
                     allowed=limit,
-                    limit=60,
+                    limit=45,
                     online=bool(model),
                 )
             )["plan"]
@@ -117,7 +117,7 @@ def evaluate_goal(case, path, model):
                 v["room"] == "B"
                 and 0
                 < v["start"] - old["snapshot"][k]["start"]
-                <= (60 if k == "orbit" else allowed)
+                <= (45 if k == "orbit" else allowed)
                 for k, v in effect.items()
             )
         elif effect:

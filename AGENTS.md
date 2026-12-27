@@ -34,3 +34,5 @@ NODE_PATH="$PWD/.venv/browser/node_modules" node tests/browser.cjs PORT
 
 - rc3 の委任上限・語順・重複受付・再開は tests/test_rc3.py にあります。業務追加時は examples/bounded.py と docs/adapters.md を参照し、grant をモデルに作らせないでください。
 - rc4 の計画と追加許可は [ガイド](docs/rc4.md) と tests/test_rc4.py を参照。別領域、版の変更、再開、削減後の増量、公開項目を検証します。
+
+- [rc5 の委任と候補比較](docs/rc5.md) は tests/test_rc5.py と tests/browser.cjs で確認します。モデルの指標選択を権限に使わず、候補集合は業務側で再検証します。

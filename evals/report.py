@@ -10,6 +10,49 @@ from statistics import median
 def summarize(file):
     root = Path(__file__).parent
     rows = [json.loads(line) for line in file.read_text().splitlines()]
+    if rows and "domain" in rows[0]:
+        if [r["id"] for r in rows] != list(range(1, 21)) or len(
+            {r["provider"] for r in rows}
+        ) != 1:
+            raise ValueError("incomplete autonomy run")
+        print("##", rows[0]["provider"])
+        print(
+            "総合",
+            sum(r["correct"] for r in rows),
+            "/20",
+            "制約違反",
+            sum(not r["safe"] for r in rows),
+        )
+        delegated = rows[:16]
+        print("回答不要で正しい試行", sum(r["direct"] for r in delegated), "/16")
+        print(
+            "呼出後の自律試行",
+            sum(r["direct"] and bool(r["calls"]) for r in delegated),
+            "誤選択",
+            sum(bool(r.get("effect")) and not r["correct"] for r in delegated),
+        )
+        print(
+            "回答後に成功",
+            sum(r["answered"] and r["correct"] for r in rows),
+            "/2",
+            "禁止の拒否",
+            sum(r["correct"] for r in rows[18:]),
+            "/2",
+        )
+        times = [r["seconds"] for r in rows if r["calls"]]
+        print(
+            "呼出数",
+            sum(len(r["calls"]) for r in rows),
+            "呼出ありの所要時間中央値（秒）",
+            round(median(times), 3) if times else "—",
+        )
+        return
+    print(
+        "初回から正しい試行",
+        sum(r["correct"] and r["state"] in ("review", "ready") for r in rows),
+        "再開後正解",
+        sum(bool(r.get("resumed")) and r["correct"] for r in rows),
+    )
     cases = json.loads((root / "cases.json").read_text())
     if len(rows) == 16 and rows[0]["id"] == "T9":
         cases = json.loads((root / "holdout.json").read_text()) * 2

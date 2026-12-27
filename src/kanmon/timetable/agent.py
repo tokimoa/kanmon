@@ -1,12 +1,11 @@
 """Single-talk planning. No database handle, approval token or execution tools."""
 
 import json
-import re
 from kanmon.remote import RemoteModel
 from http.client import HTTPSConnection
 
 from kanmon.local_model import LocalModel
-from .planning import Invalid, clock, compact, dump, interpret, minutes, parse, validate_shape
+from .planning import Invalid, clock, dump, minutes, parse, validate_shape
 from .intent import Intent, preflight, extract, envelope, check_position
 from .policy import Policy
 from .rules import alternatives, gate
@@ -64,28 +63,6 @@ class MLX(LocalModel):
         return self.generate_json(instruction, context)
 
 
-def local(text, key, current):
-    query = compact(text)
-    priority = "ask"
-    if match := re.fullmatch(r"([abc])室で([0-9]{2}:[0-9]{2})以降の最初の空き", query):
-        return dict(room=match[1].upper(), start=match[2], priority="earliest")
-    for suffix, policy in [
-        ("、時刻優先で別室も可", "time"),
-        ("、同じ会場で前後30分まで可", "room"),
-    ]:
-        if query.endswith(suffix):
-            query = query.removesuffix(suffix)
-            priority = policy
-            break
-    if not query or "全枠" in query:
-        raise Invalid("選択中の1枠の移動を指定してください。")
-    changes = interpret(query, key, current)
-    if list(changes) != [key]:
-        raise Invalid("選択した枠だけを調整できます。")
-    slot = changes[key]
-    return dict(start=clock(slot.start), room=slot.room, priority=priority)
-
-
 def plan_move(
     board,
     key,
@@ -121,7 +98,7 @@ def plan_move(
             room=intent.target.room, start=clock(intent.target.start), priority=intent.policy
         )
     else:
-        answer = local(text, key, current)
+        raise Invalid("対象と移動内容を確認してください。例「15分遅らせて」「Hall Aに移動して」")
     if (
         not isinstance(answer, dict)
         or answer.keys() != {"room", "start", "priority"}
@@ -142,15 +119,12 @@ def plan_move(
     if intent is None:
         if model and wanted == current[key]:
             raise Invalid("現在案と同じ位置です。変更先を確認してください。")
-        if not model:
-            intent = Intent(wanted, "current", policy)
-        else:
-            intent = Intent(
-                wanted,
-                "unverified",
-                lock_room=True,
-                lock_time=True,
-            )
+        intent = Intent(
+            wanted,
+            "unverified",
+            lock_room=True,
+            lock_time=True,
+        )
     policy = intent.policy
     if (
         policy == "time"

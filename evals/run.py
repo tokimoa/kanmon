@@ -260,6 +260,7 @@ def main():
     parser.add_argument(
         "--holdout", action="store_true", help="Eight separate goals, two repetitions"
     )
+    parser.add_argument("--autonomy", action="store_true")
     parser.add_argument("--goals", action="store_true")
     parser.add_argument("--flows", action="store_true")
     source.add_argument("--mlx-path", type=Path)
@@ -294,6 +295,15 @@ def main():
             else OpenAI(args.openai_model, os.environ["OPENAI_API_KEY"])
         )
     )
+    if args.autonomy:
+        if args.holdout or args.goals or args.flows or args.extra or args.numbers:
+            parser.error("run --autonomy separately")
+        import runpy
+
+        runpy.run_path(str(Path(__file__).with_name("autonomy.py")))["measure"](
+            model, args.output
+        )
+        return
     with TemporaryDirectory() as d, args.output.open("x", encoding="utf8") as out:
         for i, case in enumerate(cases):
             if args.numbers:

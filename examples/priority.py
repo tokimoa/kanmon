@@ -18,6 +18,12 @@ class Tickets:
     def snapshot(self, db: Session) -> State:
         return dict(db.execute("SELECT id, priority FROM tickets"))
 
+    def public_plan(self, plan: State) -> State:
+        return {
+            "effect": {"bug-7": plan["effect"]["bug-7"]} if plan["effect"] else {},
+            "reasons": plan["reasons"],
+        }
+
     def public_snapshot(self, state: State) -> State:
         return {"bug-7": state["bug-7"]}
 

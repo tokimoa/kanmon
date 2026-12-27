@@ -14,6 +14,18 @@ from .planning import interpret, parse, dump, clock, minutes
 from .venue import ROOMS, TALKS, AVAILABILITY
 
 
+def fixed_yaml(plan, contract):
+    import json
+
+    metadata = dict(
+        sequence=plan["sequence"],
+        request=plan["request"],
+        issued=plan.get("issue_id", "legacy"),
+        source=plan.get("source", "planner"),
+    )
+    return suffix(contract) + "provenance: " + json.dumps(metadata, ensure_ascii=False) + "\n"
+
+
 def present(plan):
     if not plan or "document" not in plan:
         return plan
@@ -36,7 +48,7 @@ def present(plan):
     if "contract" in details:
         result["contract"] = details["contract"]
 
-        result["yaml"] += suffix(details["contract"])
+        result["yaml"] += fixed_yaml(plan, details["contract"])
         result["question_text"] = details.get("question_text", "")
         result["candidates"] = details.get("candidates", {})
     return result
@@ -49,7 +61,7 @@ def edit_document(state, previous, text, details_policy):
     contract = details.get("contract")
     if not contract:
         return Draft(previous["scope"], text, previous["request"])
-    locked = suffix(contract).rstrip()
+    locked = fixed_yaml(previous, contract).rstrip()
     if not text.rstrip().endswith("\n" + locked):
         raise Invalid("依頼と委任条件は固定です。保存した版の moves だけを編集してください。")
     moves = text.rstrip().removesuffix(locked)
@@ -93,6 +105,8 @@ def edit_document(state, previous, text, details_policy):
 
 
 FIELDS = {
+    "rerank": {"metric"},
+    "retime": {"start"},
     "permit": {"choice"},
     "chain": {"key", "text", "online", "allowed", "limit"},
     "restore": set(),
@@ -220,28 +234,42 @@ class Desk:
                 or payload["limit"] not in (15, 30, 45, 60)
             ):
                 raise Invalid("新しい案と枠別の上限を確認してください。")
-            start, requested, unverified = interpret_goal(
-                board, key, text, self.model if payload["online"] else None
+            client = self.model if payload["online"] else None
+            for field in ("third", "earlier"):
+                if type(payload.get(field, 0)) is not int or payload.get(field, 0) not in (
+                    0,
+                    15,
+                    30,
+                ):
+                    raise Invalid("枠別の上限を確認してください。")
+            pref = payload.get("preference", "")
+            if not isinstance(pref, str) or len(pref) > 180:
+                raise Invalid("比較条件を確認してください。")
+            start, requested, unverified, third_request = interpret_goal(board, key, text, client)
+            proposal = plan_chain(
+                view["snapshot"],
+                key,
+                text,
+                start,
+                requested,
+                payload["allowed"],
+                payload["limit"],
+                self.policy,
+                unverified,
+                third_request=third_request,
+                third=payload.get("third", 0),
+                earlier=payload.get("earlier", 0),
+                preference=pref,
+                model=client,
             )
+            if proposal.source == "model":
+                from dataclasses import replace
+
+                proposal = replace(proposal, source=provider(client))
 
             def build_chain(state, old):
                 if state != view["snapshot"]:
                     raise Invalid("時間割が更新されました。")
-                proposal = plan_chain(
-                    state,
-                    key,
-                    text,
-                    start,
-                    requested,
-                    payload["allowed"],
-                    payload["limit"],
-                    self.policy,
-                    unverified,
-                )
-                if unverified:
-                    from dataclasses import replace
-
-                    return replace(proposal, source=provider(self.model))
                 return proposal
 
             return self.engine.propose, build_chain
@@ -355,6 +383,8 @@ class Desk:
                 & (
                     {"limits", "renew", "auto"}
                     if action == "assist"
+                    else {"third", "earlier", "preference"}
+                    if action == "chain"
                     else {"constraints"}
                     if action == "batch"
                     else set()
@@ -371,11 +401,78 @@ class Desk:
         token = payload["token"]
         text = payload.get("text")
         if "text" in payload and (
-            not isinstance(text, str) or not 0 < len(text) <= (4096 if action == "edit" else 1024)
+            not isinstance(text, str)
+            or not 0 < len(text) <= (16384 if action == "edit" else 1024)
         ):
-            return self.engine.deny(action, actor, "依頼は1〜1024文字、編集は1〜4096文字です。")
+            return self.engine.deny(action, actor, "依頼は1〜1024文字、編集は1〜16384文字です。")
         if action == "commit":
             result = self.engine.commit(token, actor=actor)
+        elif action == "rerank":
+
+            def rerank(state, old):
+                from .chain import COSTS
+
+                metric = payload["metric"]
+                chain = old["details"].get("chain", {}) if old else {}
+                if (
+                    not old
+                    or old["state"] not in ("review", "ready")
+                    or state != old["base"]
+                    or not isinstance(metric, str)
+                    or metric not in COSTS
+                    or chain.get("unverified", True)
+                    or not chain.get("comparison", {}).get("metric")
+                ):
+                    raise Invalid("現在の比較から優先条件を選んでください。")
+                c = old["grant"]["contract"]
+                i, d = c["intent"], c["delegation"]
+                draft = plan_chain(
+                    state,
+                    i["target"],
+                    old["request"],
+                    minutes(i["requested_start"]),
+                    i["next_limit"],
+                    d["next_limit"],
+                    d["primary_limit"],
+                    self.policy,
+                    third_request=i["third_limit"],
+                    third=d["third_limit"],
+                    earlier=d["earlier"],
+                    preference=COSTS[metric],
+                )
+                if (
+                    draft.details["chain"]["comparison"].get("plans")
+                    != chain["comparison"]["plans"]
+                ):
+                    raise Invalid("候補が変わりました。新しい案を作成してください。")
+                draft.details["chain"]["previous_preference"] = i["preference"]
+                return draft
+
+            result = self.engine.redelegate(token, rerank, event="rerank")
+        elif action == "retime":
+
+            def retry(state, old):
+                new = payload["start"]
+                if (
+                    not old
+                    or old["state"] != "blocked"
+                    or new not in old["details"].get("chain", {}).get("alternatives", [])
+                ):
+                    raise Invalid("表示中の候補から選んでください。")
+                k = old["scope"][0]
+                cap = old["grant"]["contract"]["delegation"]["primary_limit"]
+                return plan_chain(
+                    state,
+                    k,
+                    f"同室でこの枠のみ {new} 開始に変更",
+                    minutes(new),
+                    0,
+                    0,
+                    cap,
+                    self.policy,
+                )
+
+            result = self.engine.redelegate(token, retry, event="retime")
         elif action == "permit":
             result = self.engine.permit(token, payload["choice"])
         elif action == "restore":

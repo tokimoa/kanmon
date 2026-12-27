@@ -79,8 +79,12 @@ class Inventory:
 
         old = draft.grant
         new = current["grant"]
-        if not old or any(
-            old[k] != new[k] for k in ("source", "target", "balance", "minimum", "partial")
+        if (
+            not old
+            or old.get("goal") != new.get("goal")
+            or any(
+                old[k] != new[k] for k in ("source", "target", "balance", "minimum", "partial")
+            )
         ):
             raise Invalid("委任条件が異なります。")
         return replace(
@@ -92,8 +96,42 @@ class Inventory:
             ),
         )
 
+    def public_plan(self, plan):
+        # This demo's operation documents and post-images contain public data only.
+        return {
+            key: plan[key]
+            for key in ("scope", "document", "effect", "issues", "choices", "summary", "reasons")
+            if key in plan
+        }
+
     def public_snapshot(self, state):
         return {k: state[k] for k in CAPACITY}
+
+    def prepare_edit(self, base, previous, draft):
+        from dataclasses import replace
+
+        grant = previous["grant"]
+        if "goal" not in grant:
+            return draft
+        decision = self.evaluate(base, draft.scope, draft.document)
+        remaining = grant["goal"] - decision.changes["store"]
+        qty = decision.changes["store"] - base["store"]
+        details = previous["details"] | dict(
+            target=grant["goal"],
+            remaining=remaining,
+            proposed=qty,
+            manual=True,
+            comparison={},
+            attempts=[],
+        )
+        confirm = (
+            remaining > 0 and not grant["partial"] and decision.changes != previous["changes"]
+        )
+        return replace(
+            draft,
+            details=details,
+            options={"accept": draft.document} if confirm else draft.options,
+        )
 
     def validate_transition(self, base, scope, grant, changes):
         if "source" not in grant:
@@ -105,8 +143,9 @@ class Inventory:
             or grant["balance"] != base[src]
             or grant.get("destination_balance", base[dst]) != base[dst]
             or changes[dst] - base[dst] != n
-            or not grant["minimum"] <= n <= grant["maximum"]
             or changes[src] < grant.get("reserve", 0)
+            or "goal" in grant
+            and changes["store"] > grant["goal"]
         ):
             raise Invalid("委任された数量・経路または基準残高が異なります。")
 
@@ -122,7 +161,7 @@ class Inventory:
     def publish(self, grant, decision):
         return [], {
             k: grant[k]
-            for k in ("source", "target", "minimum", "maximum", "reserve", "partial")
+            for k in ("source", "target", "minimum", "maximum", "reserve", "partial", "goal")
             if k in grant
         }
 

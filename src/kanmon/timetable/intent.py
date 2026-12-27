@@ -34,6 +34,7 @@ class Intent:
 
 def preflight(text: str, key: str) -> str:
     q = compact(text)
+    q = re.sub("^「" + re.escape(compact(TALKS[key].title)) + "」", compact(TALKS[key].title), q)
     mentions = [k for k, t in TALKS.items() if compact(t.title) in q]
     if len(mentions) > 1 or re.search(r"全枠|両方|複数枠|まとめて", q):
         raise Invalid("複数の対象があります。「複数枠」で動かす枠を選んでください。")
@@ -137,7 +138,7 @@ def extract(query: str, original: Slot, current: Slot) -> Intent | None:
             when = (original if basis == "original" else current).start + delta
             continue
         if m := re.fullmatch(
-            r"(午後|午前)?(\d{1,2})(?:[:時](\d\d?)分?|時(半|ちょうど)?)(?:に開始|開始|スタート)?(?:に|へ|以外は不可)?(?:変更して|変更|して|前倒し)?",
+            r"(午後|午前)?(\d{1,2})(?:[:時](\d\d?)分?|時(半|ちょうど)?)(?:に開始|開始|スタート)?(?:に|へ|以外は不可)?(?:変更して|移動して|変更|して|前倒し)?",
             s,
         ):
             hour = int(m[2])

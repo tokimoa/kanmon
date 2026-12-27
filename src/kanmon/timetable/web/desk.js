@@ -103,8 +103,8 @@ function calendar(plan) {
       .join("")
   );
 }
-let chainMode = false,
-  automatic = true,
+let chainMode = true,
+  automatic = false,
   group = false;
 function checkedLocks(name) {
   return Array.from(
@@ -139,34 +139,56 @@ function batchForm() {
 }
 function goalForm() {
   const s = data.board[key],
-    next = Object.keys(data.board)
+    [next, third] = Object.keys(data.board)
       .filter(
         (k) => data.board[k].room === s.room && data.board[k].start > s.start,
       )
-      .sort((a, b) => data.board[a].start - data.board[b].start)[0];
-  return `<label for="query">希望の開始時刻と調整方針</label><div class="input"><textarea id="query" rows="3" maxlength="1024">${time(s.start + 30)}開始にして、必要なら次の枠を15分まで遅らせて</textarea>
-  <div class="permissions"><div class="allow-title">${icon("lock")}同じ会場のみ · 選択枠は +30分まで</div>
-  <label class="allow-title">次の枠<select id="nextLimit"><option value="0">動かす前に聞く</option><option value="15">+15分まで許可</option><option value="30">+30分まで許可</option></select></label>
-  <small>${next ? time(data.board[next].start) + "　" + esc(data.talks[next].title) : "後続の枠はありません"}</small>
-  ${data.online ? `<label class="model"><input type="checkbox" id="online">文法外のみ ${esc(shortName(data.provider))} で解釈</label><small hidden id="permissions">${data.provider.startsWith("OpenAI") ? "依頼と開始時刻・所要時間を外部送信します。" : "端末内で推論します。"}</small>` : ""}</div>
-  ${data.online ? '<div class="chips"><button data-prompt="今の開始から半時間遅くして。後続の登壇も必要なら15分まで後ろへ。">AI で試す例文を入力</button></div>' : ""}
-  <button id="planGoal" class="primary">${icon("spark")}競合を調べて計画</button></div>`;
+      .sort((a, b) => data.board[a].start - data.board[b].start);
+  const regular =
+    time(s.start + 30) + "開始にして、必要なら次の枠を15分まで遅らせて";
+  const triple =
+    time(s.start + 45) +
+    "開始にして、必要なら後続2枠を順に30分、15分まで遅らせて";
+  const line = (k, id, n) =>
+    `<label class="allow-title" ${k ? "" : "hidden"}><span>${k ? time(data.board[k].start) + " " + esc(data.talks[k].title) : ""}</span><select aria-label="後続${n}枠目の許可" id="${id}"><option value="0">先に聞く</option><option value="15">+15分</option><option value="30">+30分</option></select></label>`;
+  return `<div class="goalhead"><label for="query">どう調整しますか？</label><small>${data.online ? esc(shortName(data.provider)) : "端末内"}</small></div>
+ <div class="input goalbox"><textarea id="query" rows="3" maxlength="1024">${regular}</textarea>
+ <div class="presets"><button data-template="${regular}">2枠の例</button>${third ? `<button data-template="${triple}" id="triple">3枠の例</button>` : ""}${data.online ? '<button data-prompt="今の開始から半時間遅くして。後続の登壇も必要なら15分まで後ろへ。">自由文の例</button>' : ""}</div>
+ <div class="permissions"><div class="allow-title">${icon("lock")} 同室のみ · 選択枠は最大 +45分</div>
+ ${line(next, "nextLimit", 1)}${line(third, "thirdLimit", 2)}
+ <label class="allow-title"><span>希望時刻からの前倒し</span><select id="earlier"><option value="0">なし</option><option value="15">15分以内</option><option value="30">30分以内</option></select></label>
+ <details class="ranking"><summary>複数案の優先条件</summary>
+ <label>希望のみ · 制約は上の欄で設定<input id="preference" maxlength="180" placeholder="例　変更枠を最小化"></label>
+ <div class="presets"><button data-ranking="希望時刻を優先">希望時刻</button><button data-ranking="変更枠を最小化">変更枠を最小化</button></div>
+ <small>前倒しを許すと別の開始時刻も比較します。</small></details>
+ ${data.online ? `<label class="model"><input type="checkbox" id="online">今回だけ AI で解釈・比較</label><small hidden id="permissions">${data.provider.startsWith("OpenAI") ? "必要時に依頼・時刻・所要時間・希望・競合種別・候補の数値を外部送信。" : "この端末で推論。"}委任範囲を再選択してください。</small>` : '<details class="offline"><summary>モデルなしで利用中</summary>定型文と優先条件で動作します。自由文は起動時に --mlx-path または --openai-model を指定してください。</details>'}</div>
+ <button id="planGoal" class="primary">${icon("spark")}候補を探して試行</button><small class="quiet">許可が足りない場合は試行前に確認します</small></div>`;
+}
+function retries(p) {
+  const times = p.chain?.alternatives || [];
+  if (!times.length)
+    return p.chain && !p.permissions?.next
+      ? "<small>現在の許可範囲に空きがありません。案を取り下げ、単枠調整で別の時刻を指定できます。</small>"
+      : "";
+  return `<div class="retime"><small>後続は固定し、開始時刻を変更して再試行</small><div class="presets">${times.map((t) => `<button data-retime="${t}">${t} に変更</button>`).join("")}</div></div>`;
 }
 function trail(p) {
   if (!p.chain) return "";
-  return `<div class="steps">${p.chain.attempts
+  const a = p.chain.attempts,
+    c = p.chain.comparison;
+  const rows = a
     .map(
-      (a, i) =>
-        `<div><b>${i + 1}</b><span>${i ? "次の枠も調整" : "選択枠のみ"} · ${Object.values(
-          a.moves,
-        )
+      (x, i) =>
+        `<div><b>${i + 1}</b><span>${Object.values(x.moves)
           .map((v) => time(v.start))
           .sort()
           .join(
-            " / ",
-          )}<small>${esc(a.issues.join(" ") || "競合なし")}</small></span></div>`,
+            " → ",
+          )}<small>${esc(x.issues.join(" ") || "競合なし")}</small></span></div>`,
     )
-    .join("")}</div>`;
+    .join("");
+  return `<details class="explore" ${a.length <= 2 ? "open" : ""}><summary>${a.length}案を検証 · ${a.filter((x) => !x.issues.length).length}案が競合なし</summary><div class="steps">${rows}</div></details>
+ ${c?.metric ? `<div class="picked"><strong>${c.calls ? "AI が比較" : "優先条件"} · ${esc(c.label)}</strong><small>希望　${esc(c.preference)}</small>${c.plans.map((v, i) => `<div class="${i === c.selected ? "is-picked" : ""}">${i === c.selected ? "✓" : "　"} ${time(v[p.scope[0]].start)}<span>${Object.keys(v).length}枠 · 告知済み ${c.candidates[i].announced}枠</span></div>`).join("")}${actor === "planner" && !p.chain.unverified && ["ready", "review"].includes(p.state) ? `<details><summary>優先条件を変えて再試行</summary><section class="presets"><button data-rerank="start_gap">希望時刻</button><button data-rerank="moves">変更枠を最小化</button><button data-rerank="announced">告知済みを最小化</button></section></details>` : ""}</div>` : ""}`;
 }
 function comparison(p, possibilities) {
   const rows = Object.entries(possibilities);
@@ -192,21 +214,31 @@ function permitPanel(p) {
         ]),
       ),
     ) +
-    `<div class="decision"><strong>${icon("help")}追加で許可する変更を選択</strong><p>${p.chain ? "次の枠と重なります。" : "指定の条件では移動できません。"}まだ試行していません。</p></div>
+    `<div class="decision"><strong>${icon("help")}追加で許可する変更を選択</strong><p>${p.chain ? "後続の枠と重なります。" : "指定の条件では移動できません。"}まだ試行していません。</p></div>
  ${Object.entries(p.permissions)
    .map(
      ([id, c]) =>
-       `<button class="answer" data-permit="${esc(id)}"><strong>${id === "next" ? "次の枠を +" + c.minutes + "分" : id === "room" ? "この別室を許可" : "この時刻を許可"}${icon("arrow")}</strong>${Object.entries(
+       `<button class="answer" data-permit="${esc(id)}"><strong>${
+         id === "next"
+           ? Object.entries(c.extra || { [c.key]: c.minutes })
+               .map(([k, v]) => esc(data.talks[k].title) + " +" + v + "分")
+               .join(" / ") + " を許可"
+           : id === "room"
+             ? "この別室を許可"
+             : "この時刻を許可"
+       }${icon("arrow")}</strong>${Object.entries(
          c.moves || { [p.scope[0]]: c },
        )
+         .sort(([a], [b]) => p.base[a].start - p.base[b].start)
          .map(
            ([k, v]) =>
-             `<span>${esc(data.talks[k].title)} · ${loc(p.base[k])} → ${loc(v)}</span>`,
+             `<span>${esc(data.talks[k].title)} · ${p.base[k].room === v.room ? time(p.base[k].start) : loc(p.base[k])} → ${loc(v)}</span>`,
          )
          .join("")}</button>`,
    )
    .join("")}
  <small>選んだ変更だけを再検証し、コピーで試行します。</small><details><summary>現在の YAML と委任条件</summary><pre>${esc(p.yaml)}</pre></details>` +
+    retries(p) +
     back(p)
   );
 }
@@ -267,6 +299,7 @@ function remember() {
   if (input)
     drafts.set(draftKey(), {
       value: input.value,
+      preference: $("#preference")?.value,
       limit: $("#limit")?.value,
       rooms: $("#rooms")?.checked,
       flex: $("#flex")?.checked,
@@ -301,8 +334,8 @@ function version(p) {
               ? "手動で編集"
               : source;
   return `<div class="lineage"><b>版 ${p.sequence}</b> ${esc(shortName(step))}${step !== source && !p.parent ? " · " + esc(shortName(source)) : ""}${p.parent ? `<span>版 ${p.parent} から更新</span>` : ""}</div>
- <small class="req">提案　${esc(shortName(source))}　更新　${esc(roles[p.owner] || p.owner)}${p.selection ? "　判断済み" : ""}</small><small class="req">依頼　${esc(p.request)}</small>
- ${p.contract ? `<div class="journey"><span>${p.chain ? (p.chain.unverified ? "AI 解釈" : "目的を解析") : p.batch ? "組み合わせ" : p.trace?.limits ? "AI 解釈" : "限定文法"}</span><span>条件照合</span><strong>${{ question: "回答待ち", blocked: "競合あり", review: "承認待ち", ready: "試行済み", done: "反映済み" }[p.state]}</strong></div>` : ""}`;
+ <small class="req">提案　${esc(shortName(source))}　更新　${esc(roles[p.owner] || p.owner)}${p.selection ? "　判断 " + esc(p.author === "demo/planner" ? "調整担当" : p.author || "担当者") : ""}${p.reviewer ? "　確定 " + esc(p.reviewer) : ""}</small><small class="req">依頼　${esc(p.request)}</small>${p.initial_request && p.event === "retime" ? `<small>最初の依頼　${esc(p.initial_request)}</small>` : ""}
+ ${p.contract ? `<div class="journey"><span>${p.chain ? (p.chain.comparison?.calls ? "AI 比較" : p.chain.unverified ? "AI 解釈" : "目的を解析") : p.batch ? "組み合わせ" : p.trace?.limits ? "AI 解釈" : "限定文法"}</span><span>条件照合</span><strong>${{ question: "回答待ち", blocked: "競合あり", review: "承認待ち", ready: "試行済み", done: "反映済み" }[p.state]}</strong></div>` : ""}`;
 }
 function difference(p) {
   const changes = p.scope
@@ -387,13 +420,17 @@ function permissionCard(p) {
   if (!p.contract) return "";
   const { constraints: c, delegation: d, intent: i } = p.contract;
   if (p.chain)
-    return `<div class="scope-card"><strong>${icon("lock")} 同室固定 · 希望 ${esc(i.requested_start)}</strong><small>選択枠 +${d.primary_limit}分以内 · 次の枠 ${d.next_limit ? "+" + d.next_limit + "分以内" : "未許可"}</small>${p.chain.permitted ? "<small>追加許可を反映済み</small>" : ""}</div>`;
+    return `<div class="scope-card"><strong>${icon("lock")} 同室固定 · 希望 ${esc(i.requested_start)}</strong><small>選択枠 +${d.primary_limit}分以内 · 次の枠 ${d.next_limit ? "+" + d.next_limit + "分以内" : "未許可"}</small>${i.third_limit ? " · 3枠目 " + (d.third_limit ? "+" + d.third_limit + "分" : "未許可") : ""}${d.earlier ? "<small>希望より最大 " + d.earlier + "分前まで許可</small>" : ""}${p.chain.permitted ? "<small>追加許可を反映済み</small>" : ""}</div>`;
   if (p.batch)
     return `<div class="scope-card"><strong>${icon("lock")} 希望から ±${d.tolerance}分 · ${d.shift > 0 ? "後ろ" : "前"}へ</strong>${p.scope
       .map((k) => {
         const a = [
           c.fixed_rooms.includes(k) ? "会場固定" : "",
-          c.exact_times.includes(k) ? "時刻固定" : "",
+          c.exact_times.includes(k) || c.per_target?.[k] === 0
+            ? "時刻固定"
+            : c.per_target?.[k]
+              ? "±" + Math.min(c.per_target[k], d.tolerance) + "分"
+              : "",
         ].filter(Boolean);
         return a.length
           ? `<small>${data.talks[k].title} · ${a.join(" / ")}</small>`
@@ -477,17 +514,17 @@ async function readFile(input) {
   const file = input.files[0];
   if (!file) return;
   input.value = "";
-  if (file.size > 4096) return notify("4 KB 以下の YAML を選んでください。");
+  if (file.size > 65536) return notify("64 KB 以下の YAML を選んでください。");
   const editor = $("#yaml");
   try {
     const text = await file.text();
     if (editor !== $("#yaml") || busy) return;
-    if (text.length > 4096)
-      return notify("4096文字以下の YAML を選んでください。");
+    if (text.length > 16384)
+      return notify("16384文字以下の YAML を選んでください。");
     const extra = fixedText(data.plan).trimEnd();
     if (extra && !text.trimEnd().endsWith(extra))
       return notify(
-        "委任条件が一致しません。この版で保存した YAML を選んでください。",
+        "版または委任条件が異なります。現在の版を保存して編集してください。",
       );
     replaceYAML(extra ? text.trimEnd().slice(0, -extra.length) : text);
   } catch {
@@ -497,6 +534,11 @@ async function readFile(input) {
 document.addEventListener("change", (e) => {
   if (e.target.id === "online") {
     $("#permissions").hidden = !e.target.checked;
+    if (e.target.checked && $("#thirdLimit")) {
+      $("#thirdLimit").value = "0";
+      $("#nextLimit").value = "0";
+      $("#earlier").value = "0";
+    }
     if (e.target.checked && $("#rooms"))
       $("#rooms").checked = $("#flex").checked = false;
   }
@@ -535,7 +577,7 @@ function compose() {
     s = data.board[key],
     a = data.availability[t.speaker] || [780, 1080];
   return `${group ? "" : `<div class="focus ${s.room}"><small><i></i>${loc(s)} – ${time(s.start + t.duration)}</small><h3>${t.title}</h3><small>${t.speaker}　${t.announced ? icon("lock") + "告知済み" : "未告知"}</small></div>`}
- <div class="toggle modes"><button id="manual" aria-pressed="${!automatic && !group && !chainMode}">直接指定</button><button id="auto" aria-pressed="${automatic && !group}">自動調整</button><button id="chainMode" aria-pressed="${chainMode}">連鎖調整</button><button id="group" aria-pressed="${group}">複数枠</button></div>
+ <div class="toggle modes"><button id="chainMode" aria-pressed="${chainMode}">目的から</button><button id="auto" aria-pressed="${automatic && !group}">単枠調整</button><button id="group" aria-pressed="${group}">複数枠</button><button id="manual" aria-pressed="${!automatic && !group && !chainMode}">直接指定</button></div>
  ${
    group
      ? batchForm()
@@ -584,8 +626,9 @@ function adjust(p) {
     blocked = p.state === "blocked";
   return `${version(p)}${permissionCard(p)}${decisionNote(p)}${trace(p)}${progress(p)}${diff(p)}${difference(p)}
  <div class="notice ${blocked ? "red" : ""}"><strong>${icon(blocked ? "warn" : done ? "check" : "db")}${blocked ? "調整が必要です" : done ? "反映済み · DB 照合一致" : "試行成功 · DB 変更なし"}</strong>${p.issues.map((i) => `<div>${i.message}</div>`).join("")}</div>
+ ${blocked ? retries(p) : ""}
  ${p.choices.length ? `<h4>空き枠から選ぶ</h4>` : ""}${p.choices.map((c, i) => `<button data-choice="${i}"><span>${c.label}</span>${loc(c)} ${icon("arrow")}</button>`).join("")}
- ${revision(p)}<div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${!done && actor === "planner" ? '<input hidden type="file" id="import" accept=".yaml,.yml,text/plain"><button id="load">読込</button>' : ""}<button id="save" aria-label="表示中の YAML を保存">保存</button>${done ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" ? "readonly" : ""}>${esc(moveText(p))}</textarea>${locked(p)}
+ ${revision(p)}<div class="file"><label for="yaml">${icon("code")} moves.yaml</label>${!done && !p.chain && actor === "planner" ? '<input hidden type="file" id="import" accept=".yaml,.yml,text/plain"><button id="load">読込</button>' : ""}<button id="save" aria-label="表示中の YAML を保存">保存</button>${done || p.chain ? "" : `<button id="verify" disabled>再検証</button>`}</div><textarea spellcheck="false" rows="${Math.min(8, 1 + 3 * p.scope.length)}" id="yaml" ${done || actor === "lead" || p.chain ? "readonly" : ""}>${esc(moveText(p))}</textarea>${locked(p)}
  ${readback(p)}
  ${
    done
@@ -611,6 +654,7 @@ function render() {
   if (input && drafts.has(draftKey())) {
     const saved = drafts.get(draftKey());
     input.value = saved.value;
+    if ($("#preference")) $("#preference").value = saved.preference || "";
     if ($("#limit") && saved.limit) {
       $("#limit").value = saved.limit;
       $("#rooms").checked = saved.rooms;
@@ -734,6 +778,8 @@ const labels = new Map(
     pending: "処理中または結果不明",
     permit: "追加許可",
     answer: "回答",
+    rerank: "優先条件を変更",
+    retime: "時刻を再指定",
     assist: "自動調整",
     suggest: "依頼",
     edit: "再検証",
@@ -804,6 +850,8 @@ document.addEventListener("click", (e) => {
       .forEach((row) => (row.hidden = row.dataset.preview !== el.dataset.see));
     return;
   }
+  if (el.dataset.rerank) return send("rerank", { metric: el.dataset.rerank });
+  if (el.dataset.retime) return send("retime", { start: el.dataset.retime });
   if (el.dataset.permit) return send("permit", { choice: el.dataset.permit });
   if (el.dataset.answer) return send("answer", { priority: el.dataset.answer });
   if (slot) {
@@ -819,6 +867,19 @@ document.addEventListener("click", (e) => {
     key = slot;
     render();
     $("aside").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (el.dataset.ranking !== undefined) {
+    $("#preference").value = el.dataset.ranking;
+    return;
+  }
+  if (el.dataset.template) {
+    $("#query").value = el.dataset.template;
+    $("#nextLimit").value = "0";
+    $("#thirdLimit").value = "0";
+    $("#earlier").value = "0";
+    $("#preference").value = "";
+    $("#query").focus();
     return;
   }
   if (el.dataset.prompt) {
@@ -858,7 +919,7 @@ document.addEventListener("click", (e) => {
     case "help":
       dialog(
         "調整の流れ",
-        "<h3>1　枠を選んで依頼</h3>「30分遅らせて」「15:00に変更して」「C室へ移して」。自動調整では選択した枠と依頼が一致する必要があります。直接指定では「C室の全枠を15分遅らせて」で一括調整もできます。<h3>2　複数枠を調整</h3>「複数枠」で2〜4枠を選びます。優先条件で結果が変わるときは、質問に答えると試行を再開します。<h3>3　空きを比較</h3>赤は競合、斜線は元の位置。候補を選ぶか、YAML の room と start を編集して再検証します。<h3>4　試行結果を確認</h3>告知済みの枠は責任者の承認が必要です。役割はデモ用の模擬切替です。変更はこの端末内に保存されます。",
+        "<h3>1　枠を選んで依頼</h3>「30分遅らせて」「15:00に変更して」「C室へ移して」。「目的から」で2枠・3枠の例を選び、後続の許可を設定します。「単枠調整」では選択と依頼を一致させてください。直接指定では「C室の全枠を15分遅らせて」で一括調整もできます。<h3>2　複数枠を調整</h3>「複数枠」で2〜4枠を選びます。優先条件で結果が変わるときは、質問に答えると試行を再開します。<h3>3　空きを比較</h3>赤は競合、斜線は元の位置。候補を選ぶか、YAML の room と start を編集して再検証します。<h3>4　試行結果を確認</h3>告知済みの枠は責任者の承認が必要です。役割はデモ用の模擬切替です。変更はこの端末内に保存されます。",
       );
       break;
     case "another":
@@ -926,7 +987,10 @@ document.addEventListener("click", (e) => {
         key,
         text: $("#query").value,
         allowed: Number($("#nextLimit").value),
-        limit: 30,
+        third: Number($("#thirdLimit")?.value || 0),
+        earlier: Number($("#earlier").value),
+        preference: $("#preference").value,
+        limit: 45,
         online: !!$("#online")?.checked,
       });
     case "assist":

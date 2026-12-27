@@ -184,14 +184,46 @@ def test_stdio(tmp_path):
                 request(d, "dismiss")
                 now = await call("inspect_schedule")
                 group = await call(
-                    "plan_group", revision=now["revision"], keys=["grid", "orbit"], shift=30
+                    "plan_group",
+                    revision=now["revision"],
+                    keys=["grid", "orbit"],
+                    shift=30,
+                    per_target={"grid": 15},
                 )
+                assert group["plan"]["summary"]["constraints"]["per_target"] == {"grid": 15}
                 assert group["plan"]["state"] == "question"
                 assert (await client.call_tool("commit", {})).isError
                 request(d, "answer", priority="time")
                 result = await call("inspect_schedule")
                 assert (
                     result["plan"]["state"] == "review" and result["board"] == original["board"]
+                )
+
+                request(d, "dismiss")
+                for caps in [{"unknown": 0}, {"orbit": -1}, {"orbit": "bad"}]:
+                    snapshot = await call("inspect_schedule")
+                    bad = await client.call_tool(
+                        "plan_group",
+                        dict(
+                            revision=snapshot["revision"],
+                            keys=["grid", "orbit"],
+                            shift=30,
+                            per_target=caps,
+                        ),
+                    )
+                    assert bad.isError
+                snapshot = await call("inspect_schedule")
+                exact = await call(
+                    "plan_group",
+                    revision=snapshot["revision"],
+                    keys=["grid", "orbit"],
+                    shift=30,
+                    per_target={"orbit": 0},
+                )
+                assert exact["plan"]["summary"]["constraints"]["per_target"] == {"orbit": 0}
+                assert all(
+                    o.get("destinations", {}).get("orbit", {}).get("start") == 885
+                    for o in exact["plan"]["choices"]
                 )
 
     asyncio.run(run())

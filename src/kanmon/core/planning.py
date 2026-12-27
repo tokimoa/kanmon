@@ -26,8 +26,10 @@ def search(
         raise Invalid("探索上限が不正です。")
     attempts: list[State] = []
     seen: list[T] = []
+    generated = 0
 
     def visit(item: T, remaining: int) -> T | None:
+        nonlocal generated
         if remaining <= 0 or item in seen:
             return None
         seen.append(item)
@@ -37,8 +39,11 @@ def search(
             return item
         if remaining > 1:
             for option in replan(item, reasons.copy()):
-                if option in seen or len(seen) >= budget:
+                generated += 1
+                if generated > budget * 4 or len(seen) >= budget:
                     break
+                if option in seen:
+                    continue
                 found = visit(option, budget - len(seen))
                 if found is not None:
                     return found

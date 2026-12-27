@@ -30,7 +30,7 @@ async function test() {
       );
     }
     await page.goto(base);
-    await wait("#assist");
+    await wait("#planGoal");
     for (const w of [360, 390, 768, 960, 1440, 1280]) await shot("home" + w, w);
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("#jump").press("Enter");
@@ -84,6 +84,51 @@ async function test() {
     await shot("agent");
     await click("#chainMode");
     await shot("goal");
+    await click("#triple");
+    await page.selectOption("#nextLimit", "30");
+    await click("#planGoal");
+    await wait("[data-permit]");
+    assert.match(
+      await page.locator("[data-permit] strong").innerText(),
+      /音をかたちにする/,
+    );
+    await shot("third");
+    await page.reload();
+    await click("[data-permit]");
+    await wait("#switch");
+    assert.equal(await page.locator(".diff").count(), 3);
+    await shot("third-accepted");
+    await click("#cancel");
+    await click("#dismiss");
+    await wait("#planGoal");
+    await click("#triple");
+    await page.selectOption("#nextLimit", "30");
+    await page.selectOption("#thirdLimit", "15");
+    await page.selectOption("#earlier", "30");
+    await click(".ranking summary");
+    await click('[data-ranking="変更枠を最小化"]');
+    await click("#planGoal");
+    await wait(".is-picked");
+    assert.match(await page.inputValue("#yaml"), /14:30/);
+    await shot("ranked");
+    await shot("ranked-mobile", 360);
+    await click(".picked summary");
+    await click('[data-rerank="start_gap"]');
+    await page.waitForFunction(() =>
+      document.querySelector(".is-picked")?.textContent.includes("15:00"),
+    );
+    assert.equal(await page.locator(".diff").count(), 3);
+    await click("#cancel");
+    await click("#dismiss");
+    await wait("#planGoal");
+    await click("#triple");
+    await click("#planGoal");
+    await click("[data-retime]");
+    await wait("#switch");
+    assert.equal(await page.locator(".diff").count(), 1);
+    await click("#cancel");
+    await click("#dismiss");
+    await wait("#planGoal");
     await click("#planGoal");
     await wait('[data-permit="next"]');
     await shot("permission");
@@ -163,6 +208,7 @@ async function test() {
     await click("#cancel");
     await click("#cancel");
     await click("#dismiss");
+    await click("#auto");
     await wait("#assist");
     await page.locator("#query").fill("30分遅らせて、時刻優先で別室も可");
     await click("#assist");
@@ -222,6 +268,13 @@ async function test() {
     assert.doesNotMatch(await page.locator("#yaml").inputValue(), /xyz/);
     resume();
     await wait(".follow:not([open])");
+    await importDoc(raw);
+    await wait("[role=alert]");
+    assert.match(
+      await page.locator("[role=alert]").innerText(),
+      /版または委任条件/,
+    );
+    assert.match(await page.inputValue("#yaml"), /14:30/);
     await click(".follow summary");
     await page.locator("#follow").fill("15分遅らせて");
     await click("#assist");

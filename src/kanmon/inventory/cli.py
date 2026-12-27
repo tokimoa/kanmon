@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from kanmon.core import Engine, Invalid
-from .planning import replenish, assist, replan, PROMPT
+from .planning import replenish, assist, replan, retarget, PROMPT
 from kanmon.local_model import LocalModel
 from .domain import unique, Inventory, request, transfer, CAPACITY, REVIEW
 
@@ -21,6 +21,7 @@ def intent(plan):
 
 def envelope(plan):
     return dict(
+        issue_id=plan.get("issue_id"),
         sequence=plan["sequence"],
         request=plan["request"],
         delegation=plan.get("summary", {}),
@@ -127,8 +128,14 @@ def run(argv):
     goal = commands.add_parser("goal", help="店舗の目標と倉庫の下限から補充を計画")
     goal.add_argument("text")
     goal.add_argument("--maximum", type=int, required=True)
+    goal.add_argument("--minimum", type=int, default=1)
+    goal.add_argument(
+        "--preference", default="", help="委任済みの数量から選ぶための希望。禁止条件は指定不可"
+    )
     goal.add_argument("--reserve", type=int, default=0)
     goal.add_argument("--partial", action="store_true")
+    change = commands.add_parser("retarget", help="現在の数量制限と倉庫下限を保ち店舗目標を変更")
+    change.add_argument("text")
     again = commands.add_parser("replan", help="現在の委任条件内で再計画")
     again.add_argument("text")
     for sub in (goal, auto, again):
@@ -148,6 +155,7 @@ def run(argv):
     for command in (
         edit,
         again,
+        change,
         restore,
         answer,
         commit,
@@ -169,6 +177,8 @@ def run(argv):
                 result = engine.propose(
                     engine.inspect()["token"], lambda state, previous: request(args.text)
                 )
+            case "retarget":
+                result = retarget(engine, args.token, args.text)
             case "goal":
                 provider = load_provider(parser, args)
                 result = replenish(
@@ -179,6 +189,8 @@ def run(argv):
                     reserve=args.reserve,
                     partial=args.partial,
                     model=provider,
+                    minimum=args.minimum,
+                    preference=args.preference,
                 )
             case "assist" | "replan":
                 model = None
@@ -248,8 +260,16 @@ def run(argv):
         details = p["details"]
         print(f"版 {p['sequence']} · {p['state']}  {p['request']}")
         if "requested" in details:
+            src = "倉庫" if p["grant"]["source"] == "hub" else "店舗"
+            if "target" in details:
+                print(f"店舗目標 {details['target']}個")
+            compare = details.get("comparison", {})
+            if compare.get("metric"):
+                print(
+                    f"比較 {len(compare['costs'])}案 · {compare['label']} · モデル照会 {compare['calls']}回"
+                )
             print(
-                f"希望 {details['requested']}個 · 上限 {p['grant']['maximum']}個 · 倉庫に残す量 {p['grant'].get('reserve', 0)}個"
+                f"希望 {details['requested']}個 · 上限 {p['grant']['maximum']}個 · {src}に残す量 {p['grant'].get('reserve', 0)}個"
             )
             for step in details.get("attempts", []):
                 print(f"照合 {step['step']}  " + ("・".join(step["reasons"]) or "条件内"))
@@ -259,7 +279,7 @@ def run(argv):
         if "target" in details:
             print(f"目標まであと {details['target'] - p['changes']['store']}個")
         if p["state"] == "question":
-            print("この数量で試行しますか？  answer accept --token " + result["token"])
+            print("この数量で今回だけ試行しますか？  answer accept --token " + result["token"])
         else:
             print(
                 {

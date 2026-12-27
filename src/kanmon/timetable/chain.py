@@ -2,8 +2,9 @@
 
 import re
 from dataclasses import replace
-from kanmon.core import Draft, Invalid, search
+from kanmon.core import Draft, Invalid
 from kanmon.goals import extract_goal
+from kanmon.advisor import compare
 from .domain import rows, slots
 from .rules import gate
 from .venue import TALKS, STEP
@@ -29,15 +30,20 @@ def interpret_goal(board, key, text, model):
     if re.search("禁止|動かさない|変更しない|触れない|動かすな|そのまま", q) and "次" in q:
         raise Invalid("次の枠を変更しない場合は単独の調整を選んでください。")
     # Complete grammar only. Unknown clauses always need explicit confirmation.
+    multi = re.fullmatch(
+        r"(\d{1,2}:\d{2})開始にして、必要なら後続2枠を順に(15|30)分、(15|30)分まで遅らせて", q
+    )
+    if multi:
+        return minutes(multi[1].zfill(5)), int(multi[2]), False, int(multi[3])
     m = re.fullmatch(
         r"(?:開始を)?(\d{1,2}:\d{2})(?:開始)?に(?:して|したい)?[。、,]?(?:必要なら)?次の(?:枠|登壇枠)を?(15|30)分まで(?:遅らせて|調整して|遅らせてもよい)",
         q,
     )
     if m:
-        return minutes(m[1].zfill(5)), int(m[2]), False
+        return minutes(m[1].zfill(5)), int(m[2]), False, 0
     if not model:
         raise Invalid(
-            "例「14:45開始にして、必要なら次の枠を15分まで遅らせて」。別の言い方にはモデルを選べます。"
+            "例「14:45開始にして、必要なら次の枠を15分まで遅らせて」。定型文は「2枠の例」から入力できます。"
         )
     nxt = following(board, key)
     data = extract_goal(
@@ -57,11 +63,33 @@ def interpret_goal(board, key, text, model):
         minutes(data["start"]),
         data["next_limit"] if data["strategy"] == "delay_next" else 0,
         True,
+        0,
     )
 
 
+COSTS = {
+    "start_gap": "希望時刻を優先",
+    "moves": "変更枠を最小化",
+    "announced": "告知済み変更を最小化",
+}
+
+
 def plan_chain(
-    state, key, text, start, requested, allowed, primary_limit, policy, unverified=False
+    state,
+    key,
+    text,
+    start,
+    requested,
+    allowed,
+    primary_limit,
+    policy,
+    unverified=False,
+    *,
+    third_request=0,
+    third=0,
+    earlier=0,
+    preference="",
+    model=None,
 ):
     board = slots(state)
     pos = board[key]
@@ -71,59 +99,127 @@ def plan_chain(
         or not 0 < start - pos.start <= primary_limit
     ):
         raise Invalid("選択枠を遅らせる上限を確認してください。")
-    if type(allowed) is not int or allowed not in (0, 15, 30):
-        raise Invalid("次の枠の許可が不正です。")
+    if any(
+        type(v) is not int or v not in (0, 15, 30)
+        for v in (allowed, third, earlier, requested, third_request)
+    ):
+        raise Invalid("枠別の許可が不正です。")
     nxt = following(board, key)
-    first = {key: replace(pos, start=start)}
-    validate_shape(board, first)
+    last = following(board, nxt) if nxt else None
+    caps = {nxt: allowed, last: third}
+    limits = {nxt: requested, last: third_request}
     attempts = []
+    feasible = []
 
     def inspect(moves):
+        validate_shape(board, moves)
         issues = gate(board, moves, policy)[0]
-        attempts.append(dict(moves=rows(moves), issues=[x["message"] for x in issues]))
-        return [x["code"] for x in issues]
+        attempts.append(
+            dict(
+                moves=rows(moves),
+                issues=[v["message"] for v in issues],
+                codes=[v["code"] for v in issues],
+            )
+        )
+        if not issues:
+            feasible.append(moves)
+            return
+        # Only a collision with the immediate successor can justify expanding the scope.
+        tail = next(reversed(moves))
+        successor = {key: nxt, nxt: last}.get(tail)
+        if not successor or not any(
+            x["code"] == "room" and set(x["keys"]) == {tail, successor} for x in issues
+        ):
+            return
+        for delay in range(STEP, limits[successor] + 1, STEP):
+            inspect(
+                moves
+                | {successor: replace(board[successor], start=board[successor].start + delay)}
+            )
+            if feasible and feasible[-1][key] == moves[key]:
+                break
 
-    def repairs(moves, reasons):
-        if nxt and len(moves) == 1 and "room" in reasons:
-            for delay in range(STEP, requested + 1, STEP):
-                yield first | {nxt: replace(board[nxt], start=board[nxt].start + delay)}
+    first = {key: replace(pos, start=start)}
+    for t in range(start, max(pos.start + STEP, start - earlier) - 1, -STEP):
+        inspect({key: replace(pos, start=t)})
 
-    # Outside the grant we only compare read-only projections. No DB rehearsal.
-    result = search(first, inspect, repairs, budget=3)
-    chosen = result.candidate or first
+    def missing(m):
+        return {
+            k: v.start - board[k].start
+            for k, v in m.items()
+            if k != key and v.start - board[k].start > caps[k]
+        }
+
+    legal = [m for m in feasible if not missing(m)]
     permissions = {}
-    if nxt and nxt in chosen and chosen[nxt].start - board[nxt].start > allowed:
-        delay = chosen[nxt].start - board[nxt].start
-        permissions["next"] = dict(key=nxt, minutes=delay, moves=rows(chosen))
-        chosen = first
+    ranking: dict = {}
+    chosen = first
+    if legal:
+        metrics = [
+            dict(
+                start_gap=start - m[key].start,
+                moves=len(m),
+                announced=sum(TALKS[k].announced for k in m),
+            )
+            for m in legal
+        ]
+        index, ranking = compare(
+            preference,
+            metrics,
+            COSTS,
+            model,
+            obstacles=[x["codes"] for x in attempts if x["codes"]],
+        )
+        chosen = legal[index]
+        ranking["plans"] = [rows(m) for m in legal]
+    elif feasible:
+        candidate = min(feasible, key=lambda m: (len(missing(m)), sum(missing(m).values())))
+        extra = missing(candidate)
+        k = next(iter(extra))
+        permissions["next"] = dict(key=k, minutes=extra[k], extra=extra, moves=rows(candidate))
     scope = list(chosen)
     doc = dump(chosen)
-    options = {"accept": doc} if unverified and result.candidate and not permissions else {}
+    options = {"accept": doc} if unverified and legal else {}
     contract = dict(
         intent=dict(
             target=key,
             requested_start=clock(start),
             next_limit=requested,
+            third_limit=third_request,
+            preference=preference,
             reference="unverified" if unverified else "current",
         ),
         constraints=dict(
             targets=rows(chosen),
             fixed_rooms=scope,
-            exact_times=[key],
-            windows={
-                k: [start, start]
-                if k == key
-                else [board[k].start + STEP, board[k].start + min(requested, allowed)]
-                for k in scope
-            },
+            exact_times=scope,
+            windows={k: [s.start, s.start] for k, s in chosen.items()},
         ),
         delegation=dict(
-            shift=start - pos.start, tolerance=0, primary_limit=primary_limit, next_limit=allowed
+            shift=start - pos.start,
+            tolerance=0,
+            primary_limit=primary_limit,
+            next_limit=allowed,
+            third_limit=third,
+            earlier=earlier,
         ),
     )
+    alternatives = []
+    if not legal:
+        for t in range(pos.start + STEP, pos.start + primary_limit + 1, STEP):
+            one = {key: replace(pos, start=t)}
+            if t != start and not gate(board, one, policy)[0]:
+                alternatives.append(clock(t))
     details = dict(
         contract=contract,
-        chain=dict(attempts=attempts, next_key=nxt, unverified=unverified),
+        chain=dict(
+            attempts=attempts,
+            alternatives=alternatives,
+            next_key=nxt,
+            third_key=last,
+            unverified=unverified,
+            comparison=ranking,
+        ),
         permissions=permissions,
         intent=rows(chosen),
         question_text="解釈した全変更を確認して試行しますか？" if options else "",
@@ -134,7 +230,7 @@ def plan_chain(
         text,
         options,
         details,
-        "model" if unverified else "local",
+        "model" if unverified or ranking.get("calls") else "local",
         dict(contract=contract, reason="dependency"),
     )
 
@@ -142,20 +238,59 @@ def plan_chain(
 def permit_chain(state, previous, choice, policy):
     info = previous["details"]["permissions"][choice]
     c = previous["grant"]["contract"]
-    i = c["intent"]
-    draft = plan_chain(
-        state,
-        i["target"],
-        previous["request"],
-        minutes(i["requested_start"]),
-        i["next_limit"],
-        info["minutes"],
-        c["delegation"]["primary_limit"],
-        policy,
-    )
-    if draft.details["intent"] != info["moves"] or draft.details["permissions"]:
+    i, d = c["intent"], c["delegation"]
+    chain = previous["details"]["chain"]
+    extra = info.get("extra", {info["key"]: info["minutes"]})
+    # Recheck the exact displayed rows. No model runs after a human grants the exception.
+    from copy import deepcopy
+
+    board = slots(state)
+    selected = slots(info["moves"])
+    key = i["target"]
+    nxt = following(board, key)
+    last = following(board, nxt) if nxt else None
+    if selected.keys() not in ({key, nxt}, {key, nxt, last}) or chain["next_key"] != nxt:
+        raise Invalid("後続枠が一致しません。")
+    primary = selected[key].start
+    goal = minutes(i["requested_start"])
+    if (
+        not goal - d.get("earlier", 0) <= primary <= goal
+        or not 0 < primary - board[key].start <= d["primary_limit"]
+    ):
+        raise Invalid("開始時刻が一致しません。")
+    validate_shape(board, selected)
+    if (
+        any(v.room != board[k].room for k, v in selected.items())
+        or gate(board, selected, policy)[0]
+    ):
         raise Invalid("追加の変更が一致しません。")
-    draft.details["chain"]["unverified"] = previous["details"]["chain"]["unverified"]
-    draft.details["contract"]["intent"].update(reference=i["reference"], answer="next")
-    draft.details["chain"]["permitted"] = info["minutes"]
-    return draft
+    contract = deepcopy(c)
+    for k, name in [(nxt, "next_limit"), (last, "third_limit")]:
+        if k in selected:
+            delay = selected[k].start - board[k].start
+            if not 0 < delay <= i.get(name, 0) or (
+                delay > d.get(name, 0) and extra.get(k) != delay
+            ):
+                raise Invalid("追加許可の上限が一致しません。")
+            contract["delegation"][name] = max(d.get(name, 0), delay)
+    scope = [k for k in [key, nxt, last] if k is not None and k in selected]
+    selected = {k: selected[k] for k in scope}
+    contract["constraints"].update(
+        targets=rows(selected),
+        fixed_rooms=scope,
+        exact_times=scope,
+        windows={k: [s.start, s.start] for k, s in selected.items()},
+    )
+    contract["intent"]["answer"] = choice
+    return Draft(
+        scope,
+        dump(selected),
+        previous["request"],
+        details=dict(
+            intent=rows(selected),
+            contract=contract,
+            chain=chain | dict(permitted=extra),
+            permissions={},
+        ),
+        grant=dict(contract=contract, reason="human_choice"),
+    )

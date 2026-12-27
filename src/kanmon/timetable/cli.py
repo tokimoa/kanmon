@@ -75,7 +75,7 @@ def server(desk, port):
                 if post:
                     size = int(self.headers.get("Content-Length", "0"))
                     if (
-                        not 0 < size <= 8192
+                        not 0 < size <= 65536
                         or self.headers.get_content_type() != "application/json"
                     ):
                         raise ValueError

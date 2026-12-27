@@ -103,6 +103,7 @@ class Plan(TypedDict):
     options: dict[str, str]
     details: State
     grant: NotRequired[State]
+    issue_id: NotRequired[str]
     guarded: NotRequired[bool]
     transition_guarded: NotRequired[bool]
     summary: NotRequired[State]

@@ -123,4 +123,8 @@ class DelegatedStock(Inventory):
 
 ホストが型と値域を検査して grant を構築します。任意の validate_transition(base, scope, grant, changes) は同一トランザクションの状態と変更後の全行を比較します。初回、候補、編集、回答、確定で使われます。plan_transfer には inspect の snapshot をそのまま渡してください。辞書にコピーすると領域・版の情報を失います。残高の再検証は別途行われます。
 
-public_snapshot(state) は外部公開用の辞書を返します。省略時は空です。public_options は検査済みの回答候補を公開用に整形します。候補以外にも文書、理由、effect、issues、summary は外部に見えるので、機密を含めない設計が必要です。[領域違いと公開範囲のテスト](../tests/test_rc4.py)
+外部向けの inspect_agent と submit は同じ変換を通ります。公開する現在値を public_snapshot(state)、提案を public_plan(plan) で定義します。省略すると現在値や提案の業務項目は空です。版番号・状態・操作 ID などの制御情報は残ります。従来のアダプターは必要な scope、document、effect、issues、choices、summary、reasons を明示してください。内部の完全な試行結果は維持します。変換関数と外部に返すエラー文はホストの責任です。[内部メモを除いた例](../examples/support.py) と [再読込・拒否のテスト](../tests/test_rc5.py) を参照してください。
+
+保存後に公開用変換に失敗した submit は操作 ID 付きの Invalid を返します。再提出せず receipt(id) とホスト側の inspect() で確認してください。
+
+prepare_edit は編集後の確認条件を再計算する任意の関数です。対象、文書、委任を変更できません。redelegate の対象変更は既定で拒否します。allow_reselection(previous, draft) を実装する場合、以前に許可した候補そのものか、固定条件・上限を保っているかを必ず照合します。時間割の再比較が実装例です。

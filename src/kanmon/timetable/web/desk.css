@@ -1296,3 +1296,142 @@ dialog details {
   white-space: nowrap;
   font-size: 12px;
 }
+.goalhead,
+.presets,
+.picked div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.goalhead {
+  justify-content: space-between;
+  margin: 17px 0 9px;
+}
+.goalhead label {
+  margin: 0;
+}
+.presets {
+  flex-wrap: wrap;
+}
+.presets button {
+  font-size: 12px;
+  border-radius: 7px;
+  background: #edf5f3;
+  color: #175f55;
+  min-height: 30px;
+  padding: 5px 9px;
+  margin: 0;
+}
+.presets button:hover {
+  background: #d7ebe5;
+}
+.goalbox .permissions {
+  margin-top: 12px;
+  display: grid;
+  gap: 9px;
+}
+.goalbox .allow-title[hidden] {
+  display: none;
+}
+.goalbox .allow-title span {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.goalbox .allow-title select {
+  padding: 6px;
+  flex-basis: 88px;
+}
+.goalbox textarea {
+  font-size: 14px;
+  line-height: 1.65;
+}
+.ranking,
+.offline,
+.explore {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+  padding: 0;
+}
+.ranking summary,
+.offline summary,
+.explore summary {
+  padding: 5px 0;
+  font-size: 12px;
+}
+.ranking label {
+  display: block;
+}
+.ranking input {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  width: 100%;
+  margin: 6px 0 9px;
+  font-size: 14px;
+}
+.offline {
+  color: #546867;
+  overflow-wrap: anywhere;
+}
+.quiet {
+  display: block;
+  font-size: 11px;
+  text-align: center;
+  margin-top: 8px;
+}
+.picked,
+.retime {
+  margin: 10px 0;
+  font-size: 12px;
+  border-radius: 10px;
+  background: white;
+  border: 1px solid var(--line);
+  padding: 10px;
+}
+.picked div {
+  justify-content: space-between;
+  padding: 5px 9px;
+  border-radius: 6px;
+}
+.picked small,
+.retime small {
+  display: block;
+  line-height: 1.5;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.is-picked {
+  color: #075d54;
+  background: #dff4ee;
+  font-weight: 700;
+}
+aside:has(.goalbox) {
+  padding-top: 20px;
+}
+aside:has(.goalbox) h2 {
+  margin-bottom: 15px;
+}
+aside:has(.goalbox) .focus {
+  margin-bottom: 16px;
+  padding: 13px;
+}
+.goalbox .permissions {
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.goalbox .quiet {
+  font-size: 12px;
+}
+.answer span {
+  line-height: 1.7;
+}
+@media (max-width: 480px) {
+  .goalbox {
+    padding: 11px;
+  }
+  .goalbox .allow-title select {
+    flex-basis: 84px;
+  }
+}

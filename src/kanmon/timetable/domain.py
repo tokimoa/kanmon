@@ -50,6 +50,10 @@ class Timetable:
 
                 contract = plan.pop("contract")
                 locked = suffix(contract)
+                if "issue_id" in plan:
+                    from .desk import fixed_yaml
+
+                    locked = fixed_yaml(plan, contract)
                 if not plan["document"].endswith(locked):
                     raise Invalid("旧版の委任条件が一致しません。")
                 plan["document"] = plan["document"].removesuffix(locked)
@@ -88,8 +92,37 @@ class Timetable:
             for k, r, t in db.execute("SELECT id,room,start FROM slots ORDER BY id")
         }
 
+    def public_plan(self, plan):
+        # This demo's operation documents and post-images contain public data only.
+        return {
+            key: plan[key]
+            for key in ("scope", "document", "effect", "issues", "choices", "summary", "reasons")
+            if key in plan
+        }
+
     def public_snapshot(self, state):
         return {k: dict(room=state[k]["room"], start=state[k]["start"]) for k in INITIAL}
+
+    def allow_reselection(self, previous, draft):
+        from .planning import parse
+
+        chain = previous["details"].get("chain", {})
+        comparison = chain.get("comparison", {})
+        before = previous.get("grant", {}).get("contract", {})
+        after = (draft.grant or {}).get("contract", {})
+        if (
+            chain.get("unverified", True)
+            or not comparison.get("metric")
+            or previous["state"] not in ("ready", "review")
+            or before.get("delegation") != after.get("delegation")
+            or not draft.scope
+            or draft.scope[0] != previous["scope"][0]
+            or not after
+            or not before
+        ):
+            return False
+        proposed = rows(parse(draft.document, draft.scope))
+        return proposed in comparison["plans"] and proposed == after["constraints"]["targets"]
 
     def permit(self, state, previous, choice):
         from .chain import permit_chain

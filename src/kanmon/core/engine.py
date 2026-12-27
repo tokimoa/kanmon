@@ -47,17 +47,19 @@ def operation(identifier: str) -> Iterator[None]:
 
 def agent_view(view: View, domain: Domain) -> AgentView:
     plan = view["plan"]
+    expose = getattr(domain, "public_plan", None)
+    fields = expose(deepcopy(plan)) if plan and expose else {}
     safe = (
         AgentPlan(
             sequence=plan["sequence"],
             state=plan["state"],
-            scope=plan["scope"],
-            document=plan["document"],
-            issues=plan["issues"],
-            effect=plan["effect"],
-            reasons=plan["reasons"],
-            choices=plan["choices"],
-            summary=plan.get("summary", {}),
+            scope=fields.get("scope", []),
+            document=fields.get("document", ""),
+            issues=fields.get("issues", []),
+            effect=fields.get("effect", {}),
+            reasons=fields.get("reasons", []),
+            choices=fields.get("choices", []),
+            summary=fields.get("summary", {}),
         )
         if plan
         else None
@@ -460,9 +462,15 @@ class Engine:
 
     def submit(self, revision: int, draft: Draft | Builder, *, event: str = "draft") -> AgentView:
         """Agent capability: create a proposal only. Never update an active one."""
-        return agent_view(
-            self._operate("new", "agent", revision, draft, event=event), self.domain
-        )
+        stored = self._operate("new", "agent", revision, draft, event=event)
+        try:
+            output = agent_view(stored, self.domain)
+            encode(output)
+            return output
+        except Exception:
+            raise Invalid(
+                f"提案保存済み・公開表示に失敗。再送せず照合してください。操作ID {stored['operation_id']}"
+            ) from None
 
     def revise(self, token: str, document: str | Builder, *, event: str = "edit") -> View:
         def build(base: State, previous: Plan | None) -> Draft:
@@ -594,7 +602,13 @@ class Engine:
             if draft.binding != self._binding(token):
                 raise Invalid("計画元の領域または版が異なります。")
         if plan and active and action != "permit" and draft.scope != plan["scope"]:
-            raise Invalid("対象は変更できません。")
+            allowed = getattr(self.domain, "allow_reselection", None)
+            if (
+                action != "redelegate"
+                or not allowed
+                or allowed(deepcopy(plan), deepcopy(draft)) is not True
+            ):
+                raise Invalid("対象は変更できません。")
         if action == "answer" and draft.document != selected:
             raise Invalid("候補が変更されました。")
         if plan and active:
@@ -610,7 +624,18 @@ class Engine:
                 if draft.grant is not None and encode(inherited) != encode(draft.grant):
                     raise Invalid("委任条件の変更には再委任が必要です。")
                 draft = replace(draft, grant=inherited)
+        prepare_edit = getattr(self.domain, "prepare_edit", None)
+        if action == "edit" and plan and prepare_edit:
+            prepared = prepare_edit(deepcopy(base), deepcopy(plan), deepcopy(draft))
+            if (
+                prepared.scope != draft.scope
+                or prepared.document != draft.document
+                or prepared.grant != draft.grant
+            ):
+                raise Invalid("編集の対象または条件が一致しません。")
+            draft = prepared
         result = propose(self.domain, self.path, base, draft, seq, actor)
+        result["issue_id"] = secrets.token_hex(12)
         result["author"] = subject
         result["authors"] = [subject]
         result["event"] = event

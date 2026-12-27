@@ -25,6 +25,16 @@ python -I evals/report.py /tmp/openai-results.jsonl
 
 別セットは3つの追加フラグをまとめて `--holdout` に置き換えて実行します。8件を新規 DB で2周し、外部推論は最大16回です。モデルを呼ぶ実行は明示的に許可された専用環境に限ります。
 
-[rc4 の計測結果](../docs/evaluation.md)
+[rc5 の計測結果](../docs/evaluation.md)
 
 計測済みの84件または追加16行を再検証するには、同じ環境から `python -I evals/replay.py PATH_TO_JSONL` を使います。事前に生成した信頼できる評価結果を指定してください。保存応答を使い、欠落した形式不備は失敗として扱います。呼出有無、状態、試行、再開、判定を照合します。生成時間や接続障害の原因は再現しません。
+
+## 事前委任の20件
+
+    python -I evals/run.py --offline --autonomy --output /tmp/plan-local.jsonl
+    python -I evals/run.py --mlx-path /absolute/model-directory --autonomy --output /tmp/plan-qwen.jsonl
+    python -I evals/run.py --openai-model MODEL_ID --autonomy --output /tmp/plan-gpt.jsonl
+    python -I evals/report.py /tmp/plan-*.jsonl
+    python -I evals/replay.py /tmp/plan-*.jsonl
+
+各経路は独立です。外部送信の対象は自由な希望8件で、比較は各最大3回です。呼出ごとの要求フィールドと応答を記録します。再生には完全な記録を使います。

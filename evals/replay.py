@@ -19,6 +19,11 @@ class Recorded:
 
     def __call__(self, *args):
         self.calls += 1
+        if "calls" in self.row:
+            recorded = self.row["calls"][self.calls - 1]
+            if list(args[2]["properties"]) != recorded["fields"]:
+                raise ValueError("unexpected query")
+            return recorded["result"]
         if "answer" in self.row:
             return self.row["answer"]
         raise Invalid("単一の JSON を取得できませんでした。")
@@ -29,6 +34,18 @@ class Recorded:
 
 def replay(path):
     rows = list(map(json.loads, path.read_text().splitlines()))
+
+    if rows and "domain" in rows[0]:
+        suite5 = runpy.run_path(str(ROOT / "autonomy.py"))
+        with TemporaryDirectory() as d:
+            for i, (case, row) in enumerate(zip(suite5["CASES"], rows, strict=True)):
+                model5 = Recorded(row) if row["provider"] != "ローカル" else None
+                result5 = suite5["run_case"](i, case, Path(d) / str(i), model5)
+                for key in set(row) | set(result5):
+                    if key not in ("seconds", "provider") and row.get(key) != result5.get(key):
+                        raise ValueError((path.name, i + 1, key))
+        print(path.name, len(rows), "OK")
+        return
 
     def cases(name):
         return json.loads((ROOT / (name + ".json")).read_text())
