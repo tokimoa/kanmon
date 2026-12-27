@@ -2,7 +2,7 @@
 
 依頼を操作文書に変換し、DB で試行してから人が確定する Python ライブラリです。アプリごとに業務ルールを定義し、版の管理、回答待ち、承認、結果照合、履歴を共通のエンジンに任せます。
 
-**v0.4.0rc5** · [目的から再計画](docs/rc5.md) · [実モデル評価](docs/evaluation.md) · [安全性の範囲](docs/rc1.md)　デモは個人端末専用です。役割の切り替えは模擬操作です。
+**v0.4.0** · [目的から再計画](docs/rc5.md) · [実モデル評価](docs/evaluation.md) · [安全性の範囲](docs/rc1.md)　デモは個人端末専用です。役割の切り替えは模擬操作です。
 
 | 試したいこと | 入口 |
 | --- | --- |
@@ -27,7 +27,7 @@ Python 3.11 以上。通常の実行には標準ライブラリだけを使い�
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./kanmon-0.4.0rc5-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./kanmon-0.4.0-py3-none-any.whl
 .venv/bin/kanmon demo
 ```
 
